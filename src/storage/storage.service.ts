@@ -142,7 +142,11 @@ export class StorageService {
   /**
    * Recursively calculates detailed storage metrics (total size and file count).
    */
-  async getStorageStats(): Promise<{ sizeBytes: number; sizeMB: number; fileCount: number }> {
+  async getStorageStats(): Promise<{
+    sizeBytes: number;
+    sizeMB: number;
+    fileCount: number;
+  }> {
     let totalSize = 0;
     let fileCount = 0;
 

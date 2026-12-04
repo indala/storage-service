@@ -5,7 +5,17 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { timingSafeEqual } from 'crypto';
 import { FastifyRequest } from 'fastify';
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, 'utf8');
+  const bBuf = Buffer.from(b, 'utf8');
+  if (aBuf.length !== bBuf.length) {
+    return false;
+  }
+  return timingSafeEqual(aBuf, bBuf);
+}
 
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
@@ -31,8 +41,8 @@ export class ApiKeyGuard implements CanActivate {
       throw new UnauthorizedException('Missing authorization header.');
     }
 
-    const token = authHeader.replace('Bearer ', '').trim();
-    if (token !== this.secret) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!constantTimeEquals(token, this.secret)) {
       throw new UnauthorizedException('Invalid API secret key.');
     }
 

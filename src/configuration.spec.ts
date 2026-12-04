@@ -1,5 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
-import { getAllowedOrigins, isAllowedOrigin, validateEnvironment } from './configuration';
+import {
+  getAllowedOrigins,
+  isAllowedOrigin,
+  validateEnvironment,
+} from './configuration';
 
 describe('storage-service configuration', () => {
   const baseEnvironment = {

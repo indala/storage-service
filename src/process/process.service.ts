@@ -4,12 +4,17 @@ import { StorageService } from '../storage/storage.service';
 import ILovePDFApi from '@ilovepdf/ilovepdf-nodejs';
 import ILovePDFFile from '@ilovepdf/ilovepdf-nodejs/ILovePDFFile';
 import * as fs from 'fs/promises';
-import { createWriteStream } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { Readable } from 'stream';
-import { pipeline } from 'stream/promises';
-import { PDFDocument, rgb, StandardFonts, PDFName, PDFArray, PDFString } from 'pdf-lib';
+import {
+  PDFDocument,
+  rgb,
+  StandardFonts,
+  PDFName,
+  PDFArray,
+  PDFString,
+} from 'pdf-lib';
 import type { PDFPage, PDFFont, PDFImage } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import type {
@@ -98,6 +103,7 @@ function addLinkAnnotation(
 export class ProcessService {
   private readonly publicKey: string;
   private readonly secretKey: string;
+  private readonly ilovepdfTimeoutMs: number;
 
   constructor(
     private readonly configService: ConfigService,
@@ -114,6 +120,29 @@ export class ProcessService {
 
     this.publicKey = pub ?? '';
     this.secretKey = sec ?? '';
+    this.ilovepdfTimeoutMs =
+      this.configService.get<number>('ILOVEPDF_TIMEOUT_MS') ?? 60_000;
+  }
+
+  private async withTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    timeoutMessage: string,
+  ): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(timeoutMessage)),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /**
@@ -128,12 +157,13 @@ export class ProcessService {
   }
 
   /**
-   * Reads a docx file from storage, converts it to PDF using iLovePDF, and saves the PDF back to storage.
+   * Converts an in-memory DOCX buffer to a PDF buffer via iLovePDF using a controlled
+   * temporary input file that is always cleaned up, without writing a duplicate PDF to storage.
    */
-  async convertDocxToPdf(
-    inputPath: string,
-    outputPath: string,
-  ): Promise<{ pdfPath: string; fileSize: number }> {
+  async convertDocxBufferToPdfBuffer(
+    docxBuffer: Buffer,
+    originalFilename: string,
+  ): Promise<Buffer> {
     if (!this.publicKey || !this.secretKey) {
       throw new BadRequestException(
         'iLovePDF API keys are not configured on the storage server.',
@@ -142,45 +172,33 @@ export class ProcessService {
 
     let tempInputPath: string | null = null;
     try {
-      // 1. Fetch file stream from storage
-      const fileStream = await this.storageService.getFileStream(inputPath);
-
-      // 2. Write file to temporary folder (since iLovePDF SDK expects a file path on disk)
       const tempDir = os.tmpdir();
-      const uniqueName = `${Date.now()}-${path.basename(inputPath)}`;
-      tempInputPath = path.join(tempDir, uniqueName);
+      const safeName = path.basename(originalFilename || 'manuscript.docx');
+      tempInputPath = path.join(tempDir, `${Date.now()}-${safeName}`);
+      await fs.writeFile(tempInputPath, docxBuffer);
 
-      // Helper to consume the ReadStream into a file on disk
-      await pipeline(fileStream, createWriteStream(tempInputPath));
+      const runConversion = async (): Promise<Buffer> => {
+        const instance = new ILovePDFApi(this.publicKey, this.secretKey);
+        const task = instance.newTask('officepdf');
+        await task.start();
+        const file = new ILovePDFFile(tempInputPath!);
+        await task.addFile(file);
+        await task.process();
+        const pdfData = await task.download();
+        return Buffer.from(pdfData);
+      };
 
-      // 3. Initialize iLovePDF
-      const instance = new ILovePDFApi(this.publicKey, this.secretKey);
-      const task = instance.newTask('officepdf');
-      await task.start();
-
-      // 4. Add file
-      const file = new ILovePDFFile(tempInputPath);
-      await task.addFile(file);
-
-      // 5. Process
-      await task.process();
-
-      // 6. Download converted PDF file buffer
-      const pdfData = await task.download();
-      const pdfBuffer = Buffer.from(pdfData);
-
-      // 7. Write converted file back to storage using StorageService
-      const readablePdf = Readable.from(pdfBuffer);
-      await this.storageService.uploadFile(outputPath, readablePdf);
-
-      return { pdfPath: outputPath, fileSize: pdfBuffer.length };
+      return await this.withTimeout(
+        runConversion(),
+        this.ilovepdfTimeoutMs,
+        'iLovePDF conversion timed out.',
+      );
     } catch (error) {
       console.error('iLovePDF Conversion error in Storage Service:', error);
       throw new BadRequestException(
         'Failed to convert document via iLovePDF API.',
       );
     } finally {
-      // Cleanup temp input file
       if (tempInputPath) {
         try {
           await fs.unlink(tempInputPath);
@@ -189,6 +207,26 @@ export class ProcessService {
         }
       }
     }
+  }
+
+  /**
+   * Reads a docx file from storage, converts it to PDF using iLovePDF, and saves the PDF back to storage.
+   */
+  async convertDocxToPdf(
+    inputPath: string,
+    outputPath: string,
+  ): Promise<{ pdfPath: string; fileSize: number }> {
+    const fileStream = await this.storageService.getFileStream(inputPath);
+    const docxBuffer = await this.streamToBuffer(fileStream);
+    const pdfBuffer = await this.convertDocxBufferToPdfBuffer(
+      docxBuffer,
+      path.basename(inputPath),
+    );
+
+    const readablePdf = Readable.from(pdfBuffer);
+    await this.storageService.uploadFile(outputPath, readablePdf);
+
+    return { pdfPath: outputPath, fileSize: pdfBuffer.length };
   }
 
   /**
@@ -221,7 +259,11 @@ export class ProcessService {
 
       try {
         const calibriRegularPath = path.join(assetsDir, 'fonts', 'Calibri.ttf');
-        const calibriBoldPath = path.join(assetsDir, 'fonts', 'Calibri-Bold.ttf');
+        const calibriBoldPath = path.join(
+          assetsDir,
+          'fonts',
+          'Calibri-Bold.ttf',
+        );
 
         const [regularBytes, boldBytes] = await Promise.all([
           fs.readFile(calibriRegularPath),
@@ -229,7 +271,8 @@ export class ProcessService {
         ]);
 
         fontRegular = await pdfDoc.embedFont(regularBytes);
-        const regularEmbedder = Reflect.get(fontRegular, 'embedder') as CustomFontEmbedder | undefined;
+        const regularEmbedder = Reflect.get(fontRegular, 'embedder') as
+          CustomFontEmbedder | undefined;
         if (regularEmbedder) {
           regularEmbedder.fontFeatures = {
             liga: false,
@@ -240,7 +283,8 @@ export class ProcessService {
         }
 
         fontBold = await pdfDoc.embedFont(boldBytes);
-        const boldEmbedder = Reflect.get(fontBold, 'embedder') as CustomFontEmbedder | undefined;
+        const boldEmbedder = Reflect.get(fontBold, 'embedder') as
+          CustomFontEmbedder | undefined;
         if (boldEmbedder) {
           boldEmbedder.fontFeatures = {
             liga: false,
@@ -250,7 +294,10 @@ export class ProcessService {
           };
         }
       } catch (fontErr) {
-        console.warn('[brandPdf] Falling back to standard Helvetica fonts:', fontErr);
+        console.warn(
+          '[brandPdf] Falling back to standard Helvetica fonts:',
+          fontErr,
+        );
         fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
         fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
       }
@@ -262,7 +309,10 @@ export class ProcessService {
         const logoBytes = await fs.readFile(logoPath);
         logoImage = await pdfDoc.embedPng(logoBytes);
       } catch (logoErr) {
-        console.warn(`[brandPdf] Could not load logo image from ${logoPath}:`, logoErr);
+        console.warn(
+          `[brandPdf] Could not load logo image from ${logoPath}:`,
+          logoErr,
+        );
       }
 
       // Format clean URLs and strings
@@ -283,9 +333,9 @@ export class ProcessService {
             .trim()
         : '';
       const globalDoiUrl = cleanDoiSuffix
-        ? (cleanDoiSuffix.startsWith('http')
-            ? cleanDoiSuffix
-            : `https://doi.org/${cleanDoiSuffix.startsWith('10.') ? cleanDoiSuffix : `10.68139/${cleanDoiSuffix}`}`)
+        ? cleanDoiSuffix.startsWith('http')
+          ? cleanDoiSuffix
+          : `https://doi.org/${cleanDoiSuffix.startsWith('10.') ? cleanDoiSuffix : `10.68139/${cleanDoiSuffix}`}`
         : null;
 
       const monthText = metadata.monthRange ? `${metadata.monthRange} ` : '';
@@ -320,16 +370,23 @@ export class ProcessService {
           let line1Size = 13.2;
           let line2Size = 12.2;
 
-          const actualLine1Width = fontBold.widthOfTextAtSize(line1Text, line1Size);
-          const line1Y = height - 36.0 - (line1Size * 0.85);
+          const actualLine1Width = fontBold.widthOfTextAtSize(
+            line1Text,
+            line1Size,
+          );
+          const line1Y = height - 36.0 - line1Size * 0.85;
 
-          const actualLine2Width = fontBold.widthOfTextAtSize(line2Text, line2Size);
-          const line2Y = line1Y - (line1Size * 1.3);
+          const actualLine2Width = fontBold.widthOfTextAtSize(
+            line2Text,
+            line2Size,
+          );
+          const line2Y = line1Y - line1Size * 1.3;
 
           // Logo on Left (Vertically centered with the 2-line header text block)
           let logoWidth = 0;
           if (logoImage) {
-            const calculatedWidth = (logoImage.width / logoImage.height) * P1_LOGO_HEIGHT;
+            const calculatedWidth =
+              (logoImage.width / logoImage.height) * P1_LOGO_HEIGHT;
             logoWidth = Math.min(calculatedWidth, P1_LOGO_MAX_WIDTH);
             // Visual optical center alignment: word 'ijitest' aligns with text block
             const logoY = height - 58.0;
@@ -342,15 +399,25 @@ export class ProcessService {
             });
           }
 
-          const maxTextWidth = width - P1_MARGIN_X - (P1_MARGIN_X + logoWidth + 4);
+          const maxTextWidth =
+            width - P1_MARGIN_X - (P1_MARGIN_X + logoWidth + 4);
           if (actualLine1Width > maxTextWidth) {
-            line1Size = Math.max(9.0, (maxTextWidth / actualLine1Width) * line1Size);
+            line1Size = Math.max(
+              9.0,
+              (maxTextWidth / actualLine1Width) * line1Size,
+            );
           }
           if (actualLine2Width > maxTextWidth) {
-            line2Size = Math.max(8.0, (maxTextWidth / actualLine2Width) * line2Size);
+            line2Size = Math.max(
+              8.0,
+              (maxTextWidth / actualLine2Width) * line2Size,
+            );
           }
 
-          const finalLine1Width = fontBold.widthOfTextAtSize(line1Text, line1Size);
+          const finalLine1Width = fontBold.widthOfTextAtSize(
+            line1Text,
+            line1Size,
+          );
           const line1X = width - P1_MARGIN_X - finalLine1Width + 3.0;
 
           page.drawText(line1Text, {
@@ -361,7 +428,10 @@ export class ProcessService {
             color: BRAND_RED,
           });
 
-          const finalLine2Width = fontBold.widthOfTextAtSize(line2Text, line2Size);
+          const finalLine2Width = fontBold.widthOfTextAtSize(
+            line2Text,
+            line2Size,
+          );
           const line2X = width - P1_MARGIN_X - finalLine2Width + 3.0;
 
           page.drawText(line2Text, {
@@ -373,7 +443,10 @@ export class ProcessService {
           });
 
           // Hotspot link for website in Header Line 2
-          const websitePartWidth = fontBold.widthOfTextAtSize(cleanWebsite, line2Size);
+          const websitePartWidth = fontBold.widthOfTextAtSize(
+            cleanWebsite,
+            line2Size,
+          );
           addLinkAnnotation(
             pdfDoc,
             page,
@@ -407,8 +480,14 @@ export class ProcessService {
             });
 
             const evenPrefix = `©${metadata.year} ${metadata.journalShortName || 'IJITEST'} ||`;
-            const prefixWidth = fontRegular.widthOfTextAtSize(evenPrefix, RUNNING_HEADER_FONT_SIZE);
-            const webWidth = fontRegular.widthOfTextAtSize(cleanWebsite, RUNNING_HEADER_FONT_SIZE);
+            const prefixWidth = fontRegular.widthOfTextAtSize(
+              evenPrefix,
+              RUNNING_HEADER_FONT_SIZE,
+            );
+            const webWidth = fontRegular.widthOfTextAtSize(
+              cleanWebsite,
+              RUNNING_HEADER_FONT_SIZE,
+            );
             addLinkAnnotation(
               pdfDoc,
               page,
@@ -422,7 +501,10 @@ export class ProcessService {
             const authorText = metadata.firstAuthor
               ? `${metadata.firstAuthor} et al.`
               : 'Author et al.';
-            const authorWidth = fontRegular.widthOfTextAtSize(authorText, RUNNING_HEADER_FONT_SIZE);
+            const authorWidth = fontRegular.widthOfTextAtSize(
+              authorText,
+              RUNNING_HEADER_FONT_SIZE,
+            );
             page.drawText(authorText, {
               x: width - P1_MARGIN_X - authorWidth,
               y: runningHeaderY,
@@ -431,13 +513,21 @@ export class ProcessService {
               color: BRAND_RED,
             });
           } else {
-          // Odd Page Header: Running Short Title (Left-aligned)
+            // Odd Page Header: Running Short Title (Left-aligned)
             let oddTitle = metadata.runningTitle || metadata.journalName;
             const maxOddWidth = width - P1_MARGIN_X * 2;
-            if (fontRegular.widthOfTextAtSize(oddTitle, RUNNING_HEADER_FONT_SIZE) > maxOddWidth) {
+            if (
+              fontRegular.widthOfTextAtSize(
+                oddTitle,
+                RUNNING_HEADER_FONT_SIZE,
+              ) > maxOddWidth
+            ) {
               while (
                 oddTitle.length > 10 &&
-                fontRegular.widthOfTextAtSize(`${oddTitle}…`, RUNNING_HEADER_FONT_SIZE) > maxOddWidth
+                fontRegular.widthOfTextAtSize(
+                  `${oddTitle}…`,
+                  RUNNING_HEADER_FONT_SIZE,
+                ) > maxOddWidth
               ) {
                 oddTitle = oddTitle.slice(0, -1);
               }
@@ -487,7 +577,10 @@ export class ProcessService {
             });
 
             if (globalDoiUrl) {
-              const doiWidth = fontBold.widthOfTextAtSize(doiDisplay, P1_FOOTER_FONT_SIZE);
+              const doiWidth = fontBold.widthOfTextAtSize(
+                doiDisplay,
+                P1_FOOTER_FONT_SIZE,
+              );
               addLinkAnnotation(
                 pdfDoc,
                 page,
@@ -511,7 +604,10 @@ export class ProcessService {
           });
 
           // Paper ID hotspot link in Line 2
-          const paperIdWidth = fontBold.widthOfTextAtSize(metadata.paperId, P1_FOOTER_FONT_SIZE);
+          const paperIdWidth = fontBold.widthOfTextAtSize(
+            metadata.paperId,
+            P1_FOOTER_FONT_SIZE,
+          );
           addLinkAnnotation(
             pdfDoc,
             page,
@@ -524,7 +620,10 @@ export class ProcessService {
 
           // Right Line 2 (y=46): Website URL in blue hyperlink style
           const rightWebText = cleanWebsite;
-          const rightWebWidth = fontBold.widthOfTextAtSize(rightWebText, P1_FOOTER_FONT_SIZE);
+          const rightWebWidth = fontBold.widthOfTextAtSize(
+            rightWebText,
+            P1_FOOTER_FONT_SIZE,
+          );
           const rightWebX = width - P1_MARGIN_X - rightWebWidth;
 
           page.drawText(rightWebText, {
@@ -555,7 +654,8 @@ export class ProcessService {
 
           // Left Line 3 (y=34): Creative Commons License
           const licenseText =
-            metadata.license || 'Creative Commons Attribution 4.0 International License';
+            metadata.license ||
+            'Creative Commons Attribution 4.0 International License';
 
           page.drawText(licenseText, {
             x: P1_MARGIN_X,
@@ -649,10 +749,12 @@ export class ProcessService {
 
       const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
       const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-      const fontOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+      const fontOblique = await pdfDoc.embedFont(
+        StandardFonts.HelveticaOblique,
+      );
 
       const primaryColor = rgb(0.12, 0.23, 0.38); // Academic Navy
-      const goldColor = rgb(0.79, 0.64, 0.28);    // Rich Gold
+      const goldColor = rgb(0.79, 0.64, 0.28); // Rich Gold
       const charcoalColor = rgb(0.2, 0.2, 0.2);
       const mutedColor = rgb(0.45, 0.45, 0.45);
 
@@ -695,7 +797,9 @@ export class ProcessService {
       };
 
       // Helper: Initialize a styled Table of Contents page
-      const createTocPage = (pageNumber: number): { page: PDFPage; startY: number } => {
+      const createTocPage = (
+        pageNumber: number,
+      ): { page: PDFPage; startY: number } => {
         const page = pdfDoc.addPage([pageWidth, pageHeight]);
 
         // Dual Decorative Borders
@@ -718,7 +822,14 @@ export class ProcessService {
 
         // Journal Header
         let y = pageHeight - 65;
-        drawCentered(page, metadata.journalName.toUpperCase(), y, fontBold, 11, primaryColor);
+        drawCentered(
+          page,
+          metadata.journalName.toUpperCase(),
+          y,
+          fontBold,
+          11,
+          primaryColor,
+        );
 
         y -= 14;
         const sub = `ISSN: ${metadata.issn} (Online)  |  CrossRef Official Prefix: 10.68139  |  Open Access`;
@@ -739,7 +850,9 @@ export class ProcessService {
         y -= 18;
         drawCentered(
           page,
-          pageNumber === 1 ? 'TABLE OF CONTENTS' : 'TABLE OF CONTENTS (CONTINUED)',
+          pageNumber === 1
+            ? 'TABLE OF CONTENTS'
+            : 'TABLE OF CONTENTS (CONTINUED)',
           y,
           fontBold,
           10.5,
@@ -760,7 +873,8 @@ export class ProcessService {
 
       // 1. Build Table of Contents Pages
       let tocPageCount = 1;
-      let { page: currentTocPage, startY: currentY } = createTocPage(tocPageCount);
+      let { page: currentTocPage, startY: currentY } =
+        createTocPage(tocPageCount);
 
       const contentLeftX = 55;
       const contentRightX = pageWidth - 55;
@@ -770,12 +884,24 @@ export class ProcessService {
         const article = metadata.articles[i];
         if (!article) continue;
 
-        const titleLines = wrapText(article.title, fontBold, 9.5, maxContentWidth);
-        const authorsText = article.authors.length > 0 ? article.authors.join(', ') : 'Author(s)';
-        const authorsLines = wrapText(authorsText, fontOblique, 8.5, maxContentWidth);
+        const titleLines = wrapText(
+          article.title,
+          fontBold,
+          9.5,
+          maxContentWidth,
+        );
+        const authorsText =
+          article.authors.length > 0 ? article.authors.join(', ') : 'Author(s)';
+        const authorsLines = wrapText(
+          authorsText,
+          fontOblique,
+          8.5,
+          maxContentWidth,
+        );
 
         // Required height for this article block
-        const blockHeight = (titleLines.length * 12) + (authorsLines.length * 11) + 18 + 14;
+        const blockHeight =
+          titleLines.length * 12 + authorsLines.length * 11 + 18 + 14;
 
         // Check if we need a new TOC page
         if (currentY - blockHeight < 60) {
@@ -833,9 +959,10 @@ export class ProcessService {
         });
 
         // Page Range on the right
-        const pageLabel = article.startPage && article.endPage
-          ? `pp. ${article.startPage}–${article.endPage}`
-          : `Article ${i + 1}`;
+        const pageLabel =
+          article.startPage && article.endPage
+            ? `pp. ${article.startPage}–${article.endPage}`
+            : `Article ${i + 1}`;
         const pageLabelWidth = fontBold.widthOfTextAtSize(pageLabel, 9);
         currentTocPage.drawText(pageLabel, {
           x: contentRightX - pageLabelWidth,
@@ -865,17 +992,24 @@ export class ProcessService {
             .replace(/^[/\\]+/, '')
             .replace(/^api[/\\]files[/\\]/i, '')
             .replace(/^uploads[/\\]/i, '');
-          const fileStream = await this.storageService.getFileStream(cleanArticlePath);
+          const fileStream =
+            await this.storageService.getFileStream(cleanArticlePath);
           const pdfBuffer = await this.streamToBuffer(fileStream);
           const articleDoc = await PDFDocument.load(pdfBuffer);
-          const copiedPages = await pdfDoc.copyPages(articleDoc, articleDoc.getPageIndices());
+          const copiedPages = await pdfDoc.copyPages(
+            articleDoc,
+            articleDoc.getPageIndices(),
+          );
 
           for (const cPage of copiedPages) {
             pdfDoc.addPage(cPage);
           }
           successfullyMerged++;
         } catch (mergeErr) {
-          console.warn(`[generateIssueBook] Could not merge ${article.paperId} from ${article.pdfPath}:`, mergeErr);
+          console.warn(
+            `[generateIssueBook] Could not merge ${article.paperId} from ${article.pdfPath}:`,
+            mergeErr,
+          );
         }
       }
 

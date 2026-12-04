@@ -24,11 +24,15 @@ describe('StorageController', () => {
   it('passes the validated path and multipart stream to storage', async () => {
     const fileStream = Readable.from(['file contents']);
     const storageService = {
-      uploadFile: jest.fn<(...args: any[]) => Promise<any>>().mockResolvedValue('submissions/file.pdf'),
+      uploadFile: jest
+        .fn<(...args: any[]) => Promise<any>>()
+        .mockResolvedValue('submissions/file.pdf'),
     };
     const controller = new StorageController(storageService as never);
     const request = {
-      file: jest.fn<() => Promise<any>>().mockResolvedValue({ file: fileStream }),
+      file: jest
+        .fn<() => Promise<any>>()
+        .mockResolvedValue({ file: fileStream }),
     };
 
     await expect(

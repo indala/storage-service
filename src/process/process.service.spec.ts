@@ -45,7 +45,8 @@ describe('ProcessService - brandPdf', () => {
     );
 
     const brandingMeta = {
-      journalName: 'International Journal of Innovative Trends in Engineering Science and Technology',
+      journalName:
+        'International Journal of Innovative Trends in Engineering Science and Technology',
       journalShortName: 'IJITEST',
       volume: 1,
       issue: 1,
@@ -72,7 +73,9 @@ describe('ProcessService - brandPdf', () => {
       ),
     ).resolves.toBeUndefined();
 
-    expect(mockStorageService.getFileStream).toHaveBeenCalledWith('submissions/sample.pdf');
+    expect(mockStorageService.getFileStream).toHaveBeenCalledWith(
+      'submissions/sample.pdf',
+    );
     expect(mockStorageService.uploadFile).toHaveBeenCalledWith(
       'published/sample-branded.pdf',
       expect.any(Readable),

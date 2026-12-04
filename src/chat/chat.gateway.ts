@@ -30,8 +30,7 @@ function isValidChatMessagePayload(
     typeof value.receiverId === 'string' &&
     value.receiverId.length > 0 &&
     value.receiverId.length <= 128 &&
-    (value.submissionId === null ||
-      Number.isSafeInteger(value.submissionId)) &&
+    (value.submissionId === null || Number.isSafeInteger(value.submissionId)) &&
     typeof value.messageText === 'string' &&
     value.messageText.trim().length > 0 &&
     value.messageText.length <= 10_000
@@ -40,7 +39,10 @@ function isValidChatMessagePayload(
 
 @WebSocketGateway({
   cors: {
-    origin: (origin: string, callback: (err: Error | null, allow?: boolean) => void) => {
+    origin: (
+      origin: string,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
       const allowed = getAllowedOrigins(
         process.env['FRONTEND_URL'] ?? 'https://ijitest.org',
       );
@@ -60,7 +62,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(ChatGateway.name);
   private readonly activeClients = new Map<string, Set<Socket>>();
 
-  constructor(private readonly configService: ConfigService) { }
+  constructor(private readonly configService: ConfigService) {}
 
   async handleConnection(socket: Socket) {
     let token =
@@ -114,7 +116,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       // Broadcast online status to all users
       this.broadcastOnlineUsers();
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
       this.logger.warn(
         `Connection rejected: Invalid token - ${errorMessage} (socketId: ${socket.id})`,
       );
@@ -159,7 +162,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     if (!isValidChatMessagePayload(payload)) {
-      this.logger.warn(`Message blocked: Invalid payload from socket ${client.id}`);
+      this.logger.warn(
+        `Message blocked: Invalid payload from socket ${client.id}`,
+      );
       return;
     }
 
