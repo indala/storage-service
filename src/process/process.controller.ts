@@ -1,11 +1,14 @@
-import { Controller, Post, Query, Body, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Query, Body, UseGuards } from '@nestjs/common';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { ProcessService } from './process.service';
+import { GrobidService } from './grobid/grobid.service';
+import type { ExtractReferencesResult } from './grobid/types';
 import {
   BrandingMetadataDto,
   IssueBookMetadataDto,
 } from './dto/process-metadata.dto';
 import {
+  ExtractReferencesQueryDto,
   IssueBookPathQueryDto,
   ProcessPathQueryDto,
 } from './dto/process-path-query.dto';
@@ -13,7 +16,10 @@ import {
 @Controller('process')
 @UseGuards(ApiKeyGuard)
 export class ProcessController {
-  constructor(private readonly processService: ProcessService) {}
+  constructor(
+    private readonly processService: ProcessService,
+    private readonly grobidService: GrobidService,
+  ) {}
 
   /**
    * Triggers docx-to-pdf conversion.
@@ -76,5 +82,26 @@ export class ProcessController {
       query.outputPath,
       metadata,
     );
+  }
+
+  /**
+   * Extracts bibliography references from a stored .docx or .pdf manuscript using private GROBID.
+   */
+  @Post('extract-references')
+  async extractReferences(
+    @Query() query: ExtractReferencesQueryDto,
+  ): Promise<ExtractReferencesResult> {
+    return await this.grobidService.extractReferencesFromStorage(
+      query.inputPath,
+      query.cachedPdfPath,
+    );
+  }
+
+  /**
+   * Checks whether the private GROBID service is configured and reachable.
+   */
+  @Get('grobid-health')
+  async grobidHealth(): Promise<{ configured: boolean; healthy: boolean }> {
+    return await this.grobidService.checkHealth();
   }
 }

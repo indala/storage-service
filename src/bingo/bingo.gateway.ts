@@ -59,7 +59,10 @@ function isValidRoomId(roomId: unknown): roomId is string {
 @WebSocketGateway({
   namespace: 'bingo',
   cors: {
-    origin: (origin: string, callback: (err: Error | null, allow?: boolean) => void) => {
+    origin: (
+      origin: string,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
       const allowed = getAllowedOrigins(
         process.env['FRONTEND_URL'] ?? 'https://ijitest.org',
       );
@@ -81,16 +84,19 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   // Periodically clean up idle rooms (> 30 mins active with no updates)
   constructor(private readonly configService: ConfigService) {
-    setInterval(() => {
-      const now = Date.now();
-      for (const [roomId, room] of this.rooms.entries()) {
-        if (now - room.lastActive > 30 * 60 * 1000) {
-          this.logger.log(`Pruning idle room: ${roomId}`);
-          this.rooms.delete(roomId);
+    setInterval(
+      () => {
+        const now = Date.now();
+        for (const [roomId, room] of this.rooms.entries()) {
+          if (now - room.lastActive > 30 * 60 * 1000) {
+            this.logger.log(`Pruning idle room: ${roomId}`);
+            this.rooms.delete(roomId);
+          }
         }
-      }
-      this.broadcastPublicRooms();
-    }, 5 * 60 * 1000);
+        this.broadcastPublicRooms();
+      },
+      5 * 60 * 1000,
+    );
   }
 
   handleConnection(socket: Socket) {
@@ -102,22 +108,25 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     const secret = this.configService.get<string>('STORAGE_SERVICE_SECRET');
     if (typeof token !== 'string' || !secret) {
-      this.logger.warn(`Bingo connection rejected: missing authentication (${socket.id})`);
+      this.logger.warn(
+        `Bingo connection rejected: missing authentication (${socket.id})`,
+      );
       socket.disconnect();
       return;
     }
 
     try {
-      const decoded = verify(token, secret) as { userId?: string; role?: string };
+      const decoded = verify(token, secret) as {
+        userId?: string;
+        role?: string;
+      };
       if (!decoded.userId || !decoded.role) {
         throw new Error('Token payload is missing userId or role');
       }
       socket.data = { userId: decoded.userId, role: decoded.role };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Invalid token';
-      this.logger.warn(
-        `Bingo connection rejected: ${message} (${socket.id})`,
-      );
+      this.logger.warn(`Bingo connection rejected: ${message} (${socket.id})`);
       socket.disconnect();
       return;
     }
@@ -133,22 +142,33 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const playerId = socket.data?.playerId;
 
     if (roomId && playerId) {
-      this.logger.log(`Player ${playerId} disconnected from room ${roomId}. Starting 5m grace period.`);
+      this.logger.log(
+        `Player ${playerId} disconnected from room ${roomId}. Starting 5m grace period.`,
+      );
 
       // Wait 5 minutes before checking if we should prune the room
-      setTimeout(async () => {
-        const room = this.rooms.get(roomId);
-        if (!room) return;
+      setTimeout(
+        async () => {
+          const room = this.rooms.get(roomId);
+          if (!room) return;
 
-        const activeSockets = await this.server.in(`room-${roomId}`).fetchSockets();
-        if (activeSockets.length === 0) {
-          this.logger.log(`Pruning empty room ${roomId} after disconnect grace period`);
-          this.rooms.delete(roomId);
-          this.broadcastPublicRooms();
-        } else {
-          this.logger.log(`Room ${roomId} has active players. Cancelling prune.`);
-        }
-      }, 5 * 60 * 1000);
+          const activeSockets = await this.server
+            .in(`room-${roomId}`)
+            .fetchSockets();
+          if (activeSockets.length === 0) {
+            this.logger.log(
+              `Pruning empty room ${roomId} after disconnect grace period`,
+            );
+            this.rooms.delete(roomId);
+            this.broadcastPublicRooms();
+          } else {
+            this.logger.log(
+              `Room ${roomId} has active players. Cancelling prune.`,
+            );
+          }
+        },
+        5 * 60 * 1000,
+      );
     }
   }
 
@@ -225,7 +245,7 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
       socket.emit('joinError', { error: 'Invalid join payload' });
       return;
     }
-    const { roomId, player } = payload as { roomId: string; player: Player };
+    const { roomId, player } = payload;
     const room = this.rooms.get(roomId);
 
     if (!room) {
@@ -235,14 +255,14 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     // Support reconnection if player is already in the room
-    const existingPlayer = room.players.find(
-      (p) => p.id === player.id,
-    );
+    const existingPlayer = room.players.find((p) => p.id === player.id);
     if (existingPlayer) {
       // Update socket associations
       socket.data = { ...socket.data, roomId, playerId: existingPlayer.id };
       socket.join(`room-${roomId}`);
-      this.logger.log(`Player ${existingPlayer.name} reconnected to room ${roomId}`);
+      this.logger.log(
+        `Player ${existingPlayer.name} reconnected to room ${roomId}`,
+      );
       socket.emit('roomUpdated', room);
       socket.emit('joinSuccess', { playerId: existingPlayer.id });
       return;
@@ -307,29 +327,33 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     const player = room.players.find(
-      candidate => candidate.id === socket.data?.playerId,
+      (candidate) => candidate.id === socket.data?.playerId,
     );
     if (
       !player ||
       existing.players.length !== room.players.length ||
-      !existing.players.every(candidate =>
-        room.players.some(incoming => incoming.id === candidate.id),
+      !existing.players.every((candidate) =>
+        room.players.some((incoming) => incoming.id === candidate.id),
       )
     ) {
-      this.logger.warn(`Room update rejected for non-member socket ${socket.id}`);
+      this.logger.warn(
+        `Room update rejected for non-member socket ${socket.id}`,
+      );
       return;
     }
 
-    const existingPlayerIds = new Set(existing.players.map(candidate => candidate.id));
+    const existingPlayerIds = new Set(
+      existing.players.map((candidate) => candidate.id),
+    );
     const updatedRoom: Room = {
       ...existing,
       ...room,
-      players: existing.players.map(candidate => {
+      players: existing.players.map((candidate) => {
         if (candidate.id !== socket.data?.playerId) {
           return candidate;
         }
         const incoming = room.players.find(
-          incomingPlayer => incomingPlayer.id === candidate.id,
+          (incomingPlayer) => incomingPlayer.id === candidate.id,
         );
         return incoming ?? candidate;
       }),
@@ -337,7 +361,11 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
       lastActive: Date.now(),
       version: existing.version + 1,
     };
-    if (updatedRoom.players.some(candidate => !existingPlayerIds.has(candidate.id))) {
+    if (
+      updatedRoom.players.some(
+        (candidate) => !existingPlayerIds.has(candidate.id),
+      )
+    ) {
       return;
     }
     this.rooms.set(room.id, updatedRoom);
@@ -389,7 +417,9 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.logger.log(`Room ${roomId} explicitly deleted by client request`);
 
     // Notify anyone left (if any) and leave socket room
-    this.server.to(`room-${roomId}`).emit('roomClosed', { reason: 'Room deleted by host' });
+    this.server
+      .to(`room-${roomId}`)
+      .emit('roomClosed', { reason: 'Room deleted by host' });
 
     this.rooms.delete(roomId);
 
@@ -405,7 +435,15 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage('webrtcSignal')
   handleWebRtcSignal(
     @ConnectedSocket() socket: Socket,
-    @MessageBody() payload: { roomId: string; signal: { type: 'offer' | 'answer' | 'candidate'; sdp?: string; candidate?: Record<string, unknown> | null } },
+    @MessageBody()
+    payload: {
+      roomId: string;
+      signal: {
+        type: 'offer' | 'answer' | 'candidate';
+        sdp?: string;
+        candidate?: Record<string, unknown> | null;
+      };
+    },
   ) {
     const roomId = socket.data?.roomId;
     if (
@@ -448,7 +486,9 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     if (realPlayersCount === 0) {
       // 0 players left -> Start 5m grace period before pruning
-      this.logger.log(`Room ${roomId} has no players left. Starting 5m grace period before deletion.`);
+      this.logger.log(
+        `Room ${roomId} has no players left. Starting 5m grace period before deletion.`,
+      );
 
       room.status = 'waiting';
       room.list = [];
@@ -457,17 +497,24 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
       delete room.startTime;
       this.rooms.set(roomId, room);
 
-      setTimeout(() => {
-        const currentRoom = this.rooms.get(roomId);
-        if (currentRoom) {
-          const currentRealPlayersCount = currentRoom.players.filter((p) => p.id !== 'bot').length;
-          if (currentRealPlayersCount === 0) {
-            this.logger.log(`Pruning empty room ${roomId} after 5 minutes of inactivity`);
-            this.rooms.delete(roomId);
-            this.broadcastPublicRooms();
+      setTimeout(
+        () => {
+          const currentRoom = this.rooms.get(roomId);
+          if (currentRoom) {
+            const currentRealPlayersCount = currentRoom.players.filter(
+              (p) => p.id !== 'bot',
+            ).length;
+            if (currentRealPlayersCount === 0) {
+              this.logger.log(
+                `Pruning empty room ${roomId} after 5 minutes of inactivity`,
+              );
+              this.rooms.delete(roomId);
+              this.broadcastPublicRooms();
+            }
           }
-        }
-      }, 5 * 60 * 1000);
+        },
+        5 * 60 * 1000,
+      );
     } else {
       // 1 player remains -> Reset room to waiting state
       room.status = 'waiting';

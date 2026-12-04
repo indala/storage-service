@@ -1,0 +1,30 @@
+services:
+  grobid:
+    image: grobid/grobid:0.8.1
+    container_name: ijitest-grobid
+    restart: unless-stopped
+    # Bind strictly to localhost so GROBID is never exposed publicly.
+    # On internal container networks, omit ports or use internal network only.
+    ports:
+      - "127.0.0.1:8070:8070"
+    environment:
+      - JAVA_OPTS=-Xmx2g -Xms512m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8070/api/isalive || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 3G
+        reservations:
+          memory: 1G
+    networks:
+      - grobid-internal
+
+networks:
+  grobid-internal:
+    driver: bridge

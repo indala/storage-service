@@ -23,8 +23,7 @@ export class AppController {
   @Redirect()
   redirectRoot(): { url: string; statusCode: number } {
     const frontendUrl =
-      this.configService.get<string>('FRONTEND_URL') ||
-      'https://ijitest.org';
+      this.configService.get<string>('FRONTEND_URL') || 'https://ijitest.org';
     return { url: frontendUrl, statusCode: 302 };
   }
 

@@ -13,12 +13,13 @@ export interface StorageServiceConfiguration {
   MULTIPART_FIELD_NAME_SIZE: number;
   ILOVEPDF_PUBLIC_KEY?: string;
   ILOVEPDF_SECRET_KEY?: string;
+  ILOVEPDF_TIMEOUT_MS: number;
+  GROBID_URL?: string;
+  GROBID_TIMEOUT_MS: number;
+  EXTRACTION_MAX_FILE_BYTES: number;
 }
 
-function requiredString(
-  value: string | undefined,
-  name: string,
-): string {
+function requiredString(value: string | undefined, name: string): string {
   const normalized = value?.trim();
   if (!normalized) {
     throw new Error(`${name} is required.`);
@@ -62,6 +63,21 @@ export function validateEnvironment(
     typeof env['ILOVEPDF_SECRET_KEY'] === 'string'
       ? env['ILOVEPDF_SECRET_KEY'].trim()
       : '';
+  const grobidUrlRaw =
+    typeof env['GROBID_URL'] === 'string' ? env['GROBID_URL'].trim() : '';
+  let grobidUrl: string | undefined;
+  if (grobidUrlRaw) {
+    let parsed: URL;
+    try {
+      parsed = new URL(grobidUrlRaw);
+    } catch {
+      throw new Error('GROBID_URL must be a valid http or https URL.');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('GROBID_URL must use http or https protocol.');
+    }
+    grobidUrl = grobidUrlRaw.replace(/\/+$/, '');
+  }
 
   if (nodeEnv === 'production' && (!publicKey || !secretKey)) {
     throw new Error(
@@ -120,7 +136,29 @@ export function validateEnvironment(
     ),
     ...(publicKey ? { ILOVEPDF_PUBLIC_KEY: publicKey } : {}),
     ...(secretKey ? { ILOVEPDF_SECRET_KEY: secretKey } : {}),
-  } as StorageServiceConfiguration;
+    ILOVEPDF_TIMEOUT_MS: positiveInteger(
+      typeof env['ILOVEPDF_TIMEOUT_MS'] === 'string'
+        ? env['ILOVEPDF_TIMEOUT_MS']
+        : undefined,
+      'ILOVEPDF_TIMEOUT_MS',
+      60_000,
+    ),
+    ...(grobidUrl ? { GROBID_URL: grobidUrl } : {}),
+    GROBID_TIMEOUT_MS: positiveInteger(
+      typeof env['GROBID_TIMEOUT_MS'] === 'string'
+        ? env['GROBID_TIMEOUT_MS']
+        : undefined,
+      'GROBID_TIMEOUT_MS',
+      90_000,
+    ),
+    EXTRACTION_MAX_FILE_BYTES: positiveInteger(
+      typeof env['EXTRACTION_MAX_FILE_BYTES'] === 'string'
+        ? env['EXTRACTION_MAX_FILE_BYTES']
+        : undefined,
+      'EXTRACTION_MAX_FILE_BYTES',
+      50 * 1024 * 1024,
+    ),
+  };
 }
 
 export function getAllowedOrigins(frontendUrl: string): string[] {
@@ -141,6 +179,6 @@ export function isAllowedOrigin(
   }
   const normalizedOrigin = origin.replace(/\/$/, '');
   return allowedOrigins.some(
-    allowedOrigin => allowedOrigin === normalizedOrigin,
+    (allowedOrigin) => allowedOrigin === normalizedOrigin,
   );
 }

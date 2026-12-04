@@ -7,10 +7,7 @@ import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import fastifyMultipart from '@fastify/multipart';
 import { ConfigService } from '@nestjs/config';
-import {
-  getAllowedOrigins,
-  isAllowedOrigin,
-} from './configuration';
+import { getAllowedOrigins, isAllowedOrigin } from './configuration';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestFastifyApplication>(
