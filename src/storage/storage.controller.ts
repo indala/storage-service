@@ -67,10 +67,11 @@ export class StorageController {
     const filename = path.basename(query.path);
     const ext = path.extname(query.path).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const disposition = ext === '.svg' ? 'attachment' : 'inline';
 
     res.headers({
       'Content-Type': contentType,
-      'Content-Disposition': `inline; filename="${filename}"`,
+      'Content-Disposition': `${disposition}; filename="${filename}"`,
     });
 
     return new StreamableFile(stream);

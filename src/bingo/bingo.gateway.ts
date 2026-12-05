@@ -9,7 +9,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { ConfigService } from '@nestjs/config';
-import { Logger } from '@nestjs/common';
+import { Logger, OnModuleDestroy } from '@nestjs/common';
 import { verify } from 'jsonwebtoken';
 import { getAllowedOrigins, isAllowedOrigin } from '../configuration';
 
@@ -75,16 +75,19 @@ function isValidRoomId(roomId: unknown): roomId is string {
     credentials: true,
   },
 })
-export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class BingoGateway
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
+{
   @WebSocketServer()
   server!: Server;
 
   private readonly logger = new Logger(BingoGateway.name);
   private readonly rooms = new Map<string, Room>();
+  private readonly cleanupTimer: NodeJS.Timeout;
 
   // Periodically clean up idle rooms (> 30 mins active with no updates)
   constructor(private readonly configService: ConfigService) {
-    setInterval(
+    this.cleanupTimer = setInterval(
       () => {
         const now = Date.now();
         for (const [roomId, room] of this.rooms.entries()) {
@@ -97,6 +100,10 @@ export class BingoGateway implements OnGatewayConnection, OnGatewayDisconnect {
       },
       5 * 60 * 1000,
     );
+  }
+
+  onModuleDestroy(): void {
+    clearInterval(this.cleanupTimer);
   }
 
   handleConnection(socket: Socket) {
