@@ -55,3 +55,20 @@ export class ExtractReferencesQueryDto {
   })
   cachedPdfPath?: string;
 }
+
+export class ExtractRegexReferencesQueryDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  @Matches(RELATIVE_PATH_PATTERN, {
+    message: 'inputPath must be a relative path without traversal segments',
+  })
+  inputPath!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^[a-f0-9]{64}$/i, {
+    message: 'expectedSha256 must be a 64-character SHA-256 hex digest',
+  })
+  expectedSha256!: string;
+}
