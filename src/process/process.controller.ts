@@ -2,6 +2,7 @@ import { Controller, Get, Post, Query, Body, UseGuards } from '@nestjs/common';
 import { ApiKeyGuard } from '../auth/api-key.guard';
 import { ProcessService } from './process.service';
 import { GrobidService } from './grobid/grobid.service';
+import { RegexReferenceService } from './grobid/regex-reference.service';
 import type { ExtractReferencesResult } from './grobid/types';
 import {
   BrandingMetadataDto,
@@ -9,6 +10,7 @@ import {
 } from './dto/process-metadata.dto';
 import {
   ExtractReferencesQueryDto,
+  ExtractRegexReferencesQueryDto,
   IssueBookPathQueryDto,
   ProcessPathQueryDto,
 } from './dto/process-path-query.dto';
@@ -19,6 +21,7 @@ export class ProcessController {
   constructor(
     private readonly processService: ProcessService,
     private readonly grobidService: GrobidService,
+    private readonly regexReferenceService: RegexReferenceService,
   ) {}
 
   /**
@@ -63,9 +66,6 @@ export class ProcessController {
   /**
    * Generates a complete issue full-book PDF by creating a Table of Contents (TOC)
    * and merging all published article PDFs.
-   * Expects query params:
-   * ?outputPath=issues/volume-1-issue-1-fullbook.pdf
-   * Expects JSON body with IssueBookMetadata fields.
    */
   @Post('issue-book')
   async generateIssueBook(
@@ -85,7 +85,7 @@ export class ProcessController {
   }
 
   /**
-   * Extracts bibliography references from a stored .docx or .pdf manuscript using private GROBID.
+   * Publishing-stage structured reference extraction through the configured GROBID service.
    */
   @Post('extract-references')
   async extractReferences(
@@ -98,7 +98,21 @@ export class ProcessController {
   }
 
   /**
-   * Checks whether the private GROBID service is configured and reachable.
+   * Review-stage candidate extraction from the exact, verified reviewer PDF.
+   * Uses local PDF text extraction and regex heuristics; it never calls GROBID.
+   */
+  @Post('extract-references-regex')
+  async extractReferencesRegex(
+    @Query() query: ExtractRegexReferencesQueryDto,
+  ): Promise<ExtractReferencesResult> {
+    return await this.regexReferenceService.extractReferencesFromStorage(
+      query.inputPath,
+      query.expectedSha256,
+    );
+  }
+
+  /**
+   * Checks whether the configured GROBID service is reachable.
    */
   @Get('grobid-health')
   async grobidHealth(): Promise<{ configured: boolean; healthy: boolean }> {
