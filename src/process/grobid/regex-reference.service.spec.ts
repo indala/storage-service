@@ -67,4 +67,209 @@ describe('RegexReferenceService', () => {
       ),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('rejects oversized PDFs exceeding maxFileBytes', async () => {
+    const pdfBuffer = await makeReferencePdf();
+    const storage = {
+      getFileStream: () => Promise.resolve(Readable.from([pdfBuffer])),
+    } as unknown as StorageService;
+    const config = {
+      get: () => 128,
+    } as unknown as ConfigService;
+    const service = new RegexReferenceService(config, storage);
+    const hash = createHash('sha256').update(pdfBuffer).digest('hex');
+
+    await expect(
+      service.extractReferencesFromStorage('submissions/reviewer.pdf', hash),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('returns scanned_no_text for a PDF with no extractable text layer', async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([595, 842]);
+    const pdfBuffer = Buffer.from(await pdf.save());
+    const storage = {
+      getFileStream: () => Promise.resolve(Readable.from([pdfBuffer])),
+    } as unknown as StorageService;
+    const config = {
+      get: () => 5 * 1024 * 1024,
+    } as unknown as ConfigService;
+    const service = new RegexReferenceService(config, storage);
+    const hash = createHash('sha256').update(pdfBuffer).digest('hex');
+
+    const result = await service.extractReferencesFromStorage(
+      'submissions/scanned.pdf',
+      hash,
+    );
+
+    expect(result.status).toBe('scanned_no_text');
+    expect(result.parserName).toBe('regex');
+    expect(result.references).toHaveLength(0);
+  });
+
+  it('extracts two-column PDF references in column reading order without merging opposite columns', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([595, 842]);
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+
+    // Full-width heading spanning across the center gutter
+    page.drawText('References', { x: 245, y: 760, size: 14, font });
+
+    // Left column (x = 50..265)
+    page.drawText('[1] Alpha, A. (2020). Left column first', {
+      x: 50,
+      y: 720,
+      size: 10,
+      font,
+    });
+    page.drawText('citation with hyphenated docu-', {
+      x: 50,
+      y: 705,
+      size: 10,
+      font,
+    });
+    page.drawText('ment processing. Journal One.', {
+      x: 50,
+      y: 690,
+      size: 10,
+      font,
+    });
+    page.drawText('[2] Beta, B. (2021). Second left entry.', {
+      x: 50,
+      y: 665,
+      size: 10,
+      font,
+    });
+
+    // Right column (x = 320..545) at exact same Y coordinates
+    page.drawText('[3] Gamma, C. (2022). Right column', {
+      x: 320,
+      y: 720,
+      size: 10,
+      font,
+    });
+    page.drawText('citation must stay separate.', {
+      x: 320,
+      y: 705,
+      size: 10,
+      font,
+    });
+    page.drawText('[4] Delta, D. (2023). Fourth entry.', {
+      x: 320,
+      y: 665,
+      size: 10,
+      font,
+    });
+
+    const pdfBuffer = Buffer.from(await pdf.save());
+    const storage = {
+      getFileStream: () => Promise.resolve(Readable.from([pdfBuffer])),
+    } as unknown as StorageService;
+    const config = {
+      get: () => 5 * 1024 * 1024,
+    } as unknown as ConfigService;
+    const service = new RegexReferenceService(config, storage);
+    const hash = createHash('sha256').update(pdfBuffer).digest('hex');
+
+    const result = await service.extractReferencesFromStorage(
+      'submissions/two-column.pdf',
+      hash,
+    );
+
+    expect(result.references).toHaveLength(4);
+    expect(result.references[0]?.rawText).toContain(
+      'Left column first citation with hyphenated document processing',
+    );
+    expect(result.references[0]?.rawText).not.toContain('Gamma');
+    expect(result.references[1]?.rawText).toContain('Beta, B.');
+    expect(result.references[2]?.rawText).toContain(
+      'Gamma, C. (2022). Right column citation must stay separate.',
+    );
+    expect(result.references[3]?.rawText).toContain('Delta, D.');
+  });
+
+  it('handles different column layouts across pages and preserves page attribution', async () => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+
+    // Page 1: Single-column body
+    const p1 = pdf.addPage([595, 842]);
+    p1.drawText('1. Introduction', { x: 50, y: 760, size: 12, font });
+    p1.drawText(
+      'This single-column introduction discusses prior work by Smith (2020) in detail.',
+      { x: 50, y: 735, size: 10, font },
+    );
+
+    // Page 2: Two-column author-year references with wrapped author names
+    const p2 = pdf.addPage([595, 842]);
+    p2.drawText('References', { x: 50, y: 760, size: 12, font });
+    p2.drawText('Alvarez, M., &', { x: 50, y: 730, size: 10, font });
+    p2.drawText('Fernandez, L. (2020). Wrapped author', {
+      x: 50,
+      y: 716,
+      size: 10,
+      font,
+    });
+    p2.drawText('study in two columns. Press.', {
+      x: 50,
+      y: 702,
+      size: 10,
+      font,
+    });
+    p2.drawText('Brown, K. (2021). Right column entry.', {
+      x: 320,
+      y: 730,
+      size: 10,
+      font,
+    });
+    p2.drawText('Journal of Layout Tests.', {
+      x: 320,
+      y: 716,
+      size: 10,
+      font,
+    });
+
+    // Page 3: Single-column continuation + Appendix cutoff
+    const p3 = pdf.addPage([595, 842]);
+    p3.drawText(
+      'Clark, S. (2022). Single-column continuation on page three. Nature.',
+      { x: 50, y: 750, size: 10, font },
+    );
+    p3.drawText('Appendix A', { x: 50, y: 710, size: 12, font });
+    p3.drawText('Ignored appendix paragraph (2023).', {
+      x: 50,
+      y: 690,
+      size: 10,
+      font,
+    });
+
+    const pdfBuffer = Buffer.from(await pdf.save());
+    const storage = {
+      getFileStream: () => Promise.resolve(Readable.from([pdfBuffer])),
+    } as unknown as StorageService;
+    const config = {
+      get: () => 5 * 1024 * 1024,
+    } as unknown as ConfigService;
+    const service = new RegexReferenceService(config, storage);
+    const hash = createHash('sha256').update(pdfBuffer).digest('hex');
+
+    const result = await service.extractReferencesFromStorage(
+      'submissions/mixed-layout.pdf',
+      hash,
+    );
+
+    expect(result.pageCount).toBe(3);
+    expect(result.references).toHaveLength(3);
+    expect(result.references[0]?.sourceLocation).toBe('page:2');
+    expect(result.references[0]?.rawText).toContain(
+      'Alvarez, M., & Fernandez, L.',
+    );
+    expect(result.references[1]?.sourceLocation).toBe('page:2');
+    expect(result.references[1]?.rawText).toContain('Brown, K.');
+    expect(result.references[2]?.sourceLocation).toBe('page:3');
+    expect(result.references[2]?.rawText).toContain('Clark, S.');
+    expect(result.references.map((r) => r.rawText).join(' ')).not.toContain(
+      'Ignored appendix',
+    );
+  });
 });
