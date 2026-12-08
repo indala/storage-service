@@ -14,6 +14,21 @@ import type { ExtractReferencesResult } from './types';
 
 type PositionedTextItem = TextItem & { transform: number[] };
 
+interface LayoutTextItem {
+  text: string;
+  x: number;
+  xEnd: number;
+  y: number;
+  fontSize: number;
+  width: number;
+}
+
+interface BaselineRow {
+  y: number;
+  fontSize: number;
+  items: LayoutTextItem[];
+}
+
 @Injectable()
 export class RegexReferenceService {
   private readonly maxFileBytes: number;
@@ -48,6 +63,282 @@ export class RegexReferenceService {
     return Buffer.concat(chunks);
   }
 
+  private computeMedian(values: number[], fallback: number): number {
+    if (values.length === 0) return fallback;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)] ?? fallback;
+  }
+
+  private groupItemsIntoRows(items: LayoutTextItem[]): BaselineRow[] {
+    const sorted = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
+    const rows: BaselineRow[] = [];
+
+    for (const item of sorted) {
+      const existing = rows.find((row) => {
+        const tolerance = Math.max(
+          2.5,
+          Math.min(row.fontSize, item.fontSize) * 0.45,
+        );
+        return Math.abs(row.y - item.y) <= tolerance;
+      });
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        rows.push({
+          y: item.y,
+          fontSize: item.fontSize,
+          items: [item],
+        });
+      }
+    }
+
+    rows.sort((a, b) => b.y - a.y);
+    for (const row of rows) {
+      row.items.sort((a, b) => a.x - b.x);
+    }
+    return rows;
+  }
+
+  private collectCandidateSplits(
+    rows: BaselineRow[],
+    minGutterWidth: number,
+  ): number[] {
+    const rawCandidates: number[] = [];
+
+    for (const row of rows) {
+      for (let i = 0; i < row.items.length - 1; i += 1) {
+        const current = row.items[i]!;
+        const next = row.items[i + 1]!;
+        const gap = next.x - current.xEnd;
+        if (gap >= minGutterWidth) {
+          rawCandidates.push((current.xEnd + next.x) / 2);
+        }
+      }
+    }
+
+    const intervals = rows
+      .flatMap((row) => row.items)
+      .map((item) => ({ start: item.x, end: item.xEnd }))
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+
+    if (intervals.length > 0) {
+      let mergedStart = intervals[0]!.start;
+      let mergedEnd = intervals[0]!.end;
+      for (let i = 1; i < intervals.length; i += 1) {
+        const next = intervals[i]!;
+        if (next.start - mergedEnd < minGutterWidth) {
+          mergedEnd = Math.max(mergedEnd, next.end);
+        } else {
+          rawCandidates.push((mergedEnd + next.start) / 2);
+          mergedStart = next.start;
+          mergedEnd = next.end;
+        }
+      }
+      void mergedStart;
+    }
+
+    rawCandidates.sort((a, b) => a - b);
+    const deduped: number[] = [];
+    for (const candidate of rawCandidates) {
+      if (
+        deduped.length === 0 ||
+        candidate - deduped[deduped.length - 1]! > 2
+      ) {
+        deduped.push(candidate);
+      }
+    }
+    return deduped;
+  }
+
+  private rowCrossesSplit(
+    row: BaselineRow,
+    splitX: number,
+    minGutterWidth: number,
+  ): boolean {
+    for (const item of row.items) {
+      if (item.x < splitX - 2 && item.xEnd > splitX + 2) {
+        return true;
+      }
+    }
+    for (let i = 0; i < row.items.length - 1; i += 1) {
+      const current = row.items[i]!;
+      const next = row.items[i + 1]!;
+      if (
+        current.xEnd <= splitX + 2 &&
+        next.x >= splitX - 2 &&
+        next.x - current.xEnd < minGutterWidth
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findBestColumnSplit(
+    rows: BaselineRow[],
+    minGutterWidth: number,
+  ): { splitX: number; crossingRowIndexes: Set<number> } | null {
+    const candidates = this.collectCandidateSplits(rows, minGutterWidth);
+    let best: {
+      splitX: number;
+      crossingRowIndexes: Set<number>;
+      score: number;
+    } | null = null;
+
+    for (const splitX of candidates) {
+      const crossingRowIndexes = new Set<number>();
+      let leftRows = 0;
+      let rightRows = 0;
+      let bothSideRows = 0;
+      let maxLeftEnd = Number.NEGATIVE_INFINITY;
+      let minRightStart = Number.POSITIVE_INFINITY;
+
+      for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+        const row = rows[rowIndex]!;
+        if (this.rowCrossesSplit(row, splitX, minGutterWidth)) {
+          crossingRowIndexes.add(rowIndex);
+          continue;
+        }
+        let hasLeft = false;
+        let hasRight = false;
+        for (const item of row.items) {
+          if ((item.x + item.xEnd) / 2 < splitX) {
+            hasLeft = true;
+            maxLeftEnd = Math.max(maxLeftEnd, item.xEnd);
+          } else {
+            hasRight = true;
+            minRightStart = Math.min(minRightStart, item.x);
+          }
+        }
+        if (hasLeft) leftRows += 1;
+        if (hasRight) rightRows += 1;
+        if (hasLeft && hasRight) bothSideRows += 1;
+      }
+
+      if (leftRows < 2 || rightRows < 2) {
+        continue;
+      }
+
+      const gutterClearance =
+        Number.isFinite(maxLeftEnd) && Number.isFinite(minRightStart)
+          ? Math.max(0, minRightStart - maxLeftEnd)
+          : 0;
+
+      const primaryRows =
+        bothSideRows >= 2 ? bothSideRows : Math.min(leftRows, rightRows);
+      const score =
+        primaryRows * 1000 +
+        gutterClearance * 10 -
+        crossingRowIndexes.size * 50;
+      if (!best || score > best.score) {
+        best = { splitX, crossingRowIndexes, score };
+      }
+    }
+
+    if (!best) return null;
+    return {
+      splitX: best.splitX,
+      crossingRowIndexes: best.crossingRowIndexes,
+    };
+  }
+
+  private buildLinesFromRows(
+    rows: BaselineRow[],
+    pageNumber: number,
+  ): PdfTextLine[] {
+    const lines: PdfTextLine[] = [];
+    let previousY: number | null = null;
+
+    for (const row of rows) {
+      let text = '';
+      let prevItem: LayoutTextItem | null = null;
+
+      for (const item of row.items) {
+        if (!prevItem) {
+          text = item.text;
+        } else {
+          const gap = item.x - prevItem.xEnd;
+          const spaceThreshold =
+            prevItem.width > 0
+              ? Math.max(1, Math.min(prevItem.fontSize, item.fontSize) * 0.12)
+              : 0;
+          const needsSpace =
+            !text.endsWith(' ') &&
+            !item.text.startsWith(' ') &&
+            (prevItem.width === 0 || gap > spaceThreshold);
+          text += (needsSpace ? ' ' : '') + item.text;
+        }
+        prevItem = item;
+      }
+
+      const normalized = text.replace(/\s+/g, ' ').trim();
+      if (!normalized) continue;
+
+      const gapBefore = previousY === null ? 0 : Math.max(0, previousY - row.y);
+      lines.push({
+        pageNumber,
+        text: normalized,
+        gapBefore,
+      });
+      previousY = row.y;
+    }
+
+    return lines;
+  }
+
+  private extractRegionLines(
+    rows: BaselineRow[],
+    pageNumber: number,
+    minGutterWidth: number,
+  ): PdfTextLine[] {
+    if (rows.length === 0) return [];
+
+    const split = this.findBestColumnSplit(rows, minGutterWidth);
+    if (!split) {
+      return this.buildLinesFromRows(rows, pageNumber);
+    }
+
+    if (split.crossingRowIndexes.size === 0) {
+      const leftItems: LayoutTextItem[] = [];
+      const rightItems: LayoutTextItem[] = [];
+      for (const row of rows) {
+        for (const item of row.items) {
+          if ((item.x + item.xEnd) / 2 < split.splitX) {
+            leftItems.push(item);
+          } else {
+            rightItems.push(item);
+          }
+        }
+      }
+      const leftRows = this.groupItemsIntoRows(leftItems);
+      const rightRows = this.groupItemsIntoRows(rightItems);
+      return [
+        ...this.extractRegionLines(leftRows, pageNumber, minGutterWidth),
+        ...this.extractRegionLines(rightRows, pageNumber, minGutterWidth),
+      ];
+    }
+
+    const lines: PdfTextLine[] = [];
+    let band: BaselineRow[] = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      if (split.crossingRowIndexes.has(i)) {
+        if (band.length > 0) {
+          lines.push(
+            ...this.extractRegionLines(band, pageNumber, minGutterWidth),
+          );
+          band = [];
+        }
+        lines.push(...this.buildLinesFromRows([rows[i]!], pageNumber));
+      } else {
+        band.push(rows[i]!);
+      }
+    }
+    if (band.length > 0) {
+      lines.push(...this.extractRegionLines(band, pageNumber, minGutterWidth));
+    }
+    return lines;
+  }
+
   private async extractPageLines(
     document: Awaited<ReturnType<typeof getDocument>['promise']>,
     pageNumber: number,
@@ -63,37 +354,38 @@ export class RegexReferenceService {
         Array.isArray(item.transform),
     );
 
-    const positioned: Array<{ text: string; x: number; y: number }> = items
-      .map((item) => ({
+    const positioned: LayoutTextItem[] = items.map((item) => {
+      const a = Number(item.transform[0] ?? 0);
+      const b = Number(item.transform[1] ?? 0);
+      const x = Number(item.transform[4] ?? 0);
+      const y = Number(item.transform[5] ?? 0);
+      const height =
+        'height' in item && typeof item.height === 'number' ? item.height : 0;
+      const fontSize = Math.hypot(a, b) || height || 10;
+      const width =
+        'width' in item && typeof item.width === 'number'
+          ? Math.max(0, item.width)
+          : 0;
+      return {
         text: String(item.str),
-        x: Number(item.transform[4] ?? 0),
-        y: Number(item.transform[5] ?? 0),
-      }))
-      .sort((a, b) => b.y - a.y || a.x - b.x);
+        x,
+        xEnd: x + width,
+        y,
+        fontSize,
+        width,
+      };
+    });
 
-    const grouped: Array<{ y: number; items: typeof positioned }> = [];
-    for (const item of positioned) {
-      const existing = grouped.find((line) => Math.abs(line.y - item.y) <= 2.5);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        grouped.push({ y: item.y, items: [item] });
-      }
-    }
+    if (positioned.length === 0) return [];
 
-    grouped.sort((a, b) => b.y - a.y);
-    return grouped
-      .map((line, index) => ({
-        pageNumber,
-        text: line.items
-          .sort((a, b) => a.x - b.x)
-          .map((item) => item.text)
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim(),
-        gapBefore: index === 0 ? 0 : grouped[index - 1]!.y - line.y,
-      }))
-      .filter((line) => line.text.length > 0);
+    const rows = this.groupItemsIntoRows(positioned);
+    const medianFontSize = this.computeMedian(
+      positioned.map((item) => item.fontSize),
+      10,
+    );
+    const minGutterWidth = Math.max(12, medianFontSize * 1.4);
+
+    return this.extractRegionLines(rows, pageNumber, minGutterWidth);
   }
 
   async extractReferencesFromStorage(

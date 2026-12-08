@@ -20,11 +20,12 @@ const BIBLIOGRAPHY_HEADINGS = [
 
 const END_MATTER_HEADINGS = [
   /^\s*(?:\d+(?:\.\d+)*\s+)?acknowledg(?:e)?ments\s*:?\s*$/i,
-  /^\s*(?:\d+(?:\.\d+)*\s+)?appendix(?:\s+[a-z0-9]+)?\s*:?\s*$/i,
-  /^\s*(?:\d+(?:\.\d+)*\s+)?author contributions\s*:?\s*$/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?appendi(?:x|ces)(?:\s+[a-z0-9]+)?\s*:?\s*$/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?supplementary\s+materials?\s*:?\s*$/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?author\s+contributions\s*:?\s*$/i,
   /^\s*(?:\d+(?:\.\d+)*\s+)?funding\s*:?\s*$/i,
-  /^\s*(?:\d+(?:\.\d+)*\s+)?conflict of interest(?:s)?\s*:?\s*$/i,
-  /^\s*(?:\d+(?:\.\d+)*\s+)?data availability\s*:?\s*$/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?conflict\s+of\s+interest(?:s)?\s*:?\s*$/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?data\s+availability\s*:?\s*$/i,
 ];
 
 const NUMBERED_REFERENCE =
@@ -38,6 +39,32 @@ function isHeading(line: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(line.trim()));
 }
 
+function joinWrappedLines(current: string, nextLine: string): string {
+  const left = current.trimEnd();
+  const right = nextLine.trimStart();
+  if (!left) return right;
+  if (!right) return left;
+
+  // Soft hyphen (or soft-hyphen + hyphen) at line end always indicates a split word.
+  if (left.endsWith('\u00ad-')) {
+    return `${left.slice(0, -2)}${right}`;
+  }
+  if (left.endsWith('\u00ad')) {
+    return `${left.slice(0, -1)}${right}`;
+  }
+
+  // Standard hyphenated line wrap: strip hyphen when a letter precedes '-' and lowercase starts the next line.
+  // Preserve legitimate compound/named/numeric hyphens (e.g., "Jean-Luc", "COVID-19") without adding a space.
+  if (/[\p{L}\p{N}]-$/u.test(left)) {
+    if (/[\p{L}]-$/u.test(left) && /^[\p{Ll}]/u.test(right)) {
+      return `${left.slice(0, -1)}${right}`;
+    }
+    return `${left}${right}`;
+  }
+
+  return `${left} ${right}`;
+}
+
 function normalizeReferenceText(value: string): string {
   return value
     .replace(/\u00ad/g, '')
@@ -47,11 +74,76 @@ function normalizeReferenceText(value: string): string {
     .trim();
 }
 
+function endsSentenceOrCitation(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (/[.?!)]$/.test(trimmed)) return true;
+  return /(?:10\.\d{4,9}\/\S+|https?:\/\/\S+)$/i.test(trimmed);
+}
+
 function likelyAuthorYearStart(value: string): boolean {
   const prefix = value.slice(0, 180);
-  return /^[\p{Lu}][\p{L}\p{M}'’.-]{1,}(?:,|\s+(?:[\p{Lu}]\.?\s+)?[\p{Lu}][\p{L}\p{M}'’.-]{1,})[\s\S]*?\b(?:18|19|20|21)\d{2}[a-z]?\b/u.test(
+  // Require Surname, Initial(s) or Surname, GivenName... or Initial. Surname... with a year or "et al."
+  return /^[\p{Lu}][\p{L}\p{M}'’.-]{1,}(?:,\s*(?:[\p{Lu}]\.|[\p{Lu}][\p{L}\p{M}'’.-]{1,})|\s+(?:&|and)\s+[\p{Lu}][\p{L}\p{M}'’.-]{1,})[\s\S]*?(?:\b(?:18|19|20|21)\d{2}[a-z]?\b|\(\s*(?:18|19|20|21)\d{2}[a-z]?\s*\))/u.test(
     prefix,
   );
+}
+
+function extractReferenceNumber(
+  lineText: string,
+): { num: number; body: string } | null {
+  const match = NUMBERED_REFERENCE.exec(lineText);
+  if (!match) return null;
+  const numStr = match[1] ?? match[2];
+  const body = match[3] ?? '';
+  if (!numStr || !body.trim()) return null;
+  const num = Number(numStr);
+  if (!Number.isInteger(num) || num <= 0) return null;
+  return { num, body };
+}
+
+function detectNumberedMode(lines: PdfTextLine[]): boolean {
+  const matches = lines
+    .map((line) => extractReferenceNumber(line.text))
+    .filter((m): m is { num: number; body: string } => m !== null);
+
+  if (matches.length < 3) {
+    // Allow 2-entry numbered bibliographies only when the section is tiny and starts 1, 2.
+    return (
+      matches.length === 2 &&
+      lines.length <= 4 &&
+      matches[0]!.num === 1 &&
+      matches[1]!.num === 2
+    );
+  }
+
+  if (matches[0]!.num > 5) {
+    return false;
+  }
+
+  let ascendingTransitions = 0;
+  for (let i = 1; i < matches.length; i += 1) {
+    const diff = matches[i]!.num - matches[i - 1]!.num;
+    if (diff >= 1 && diff <= 3) {
+      ascendingTransitions += 1;
+    }
+  }
+
+  return ascendingTransitions >= Math.ceil((matches.length - 1) * 0.65);
+}
+
+function isEndMatterCutoff(
+  lineText: string,
+  sectionLines: PdfTextLine[],
+): boolean {
+  if (!isHeading(lineText, END_MATTER_HEADINGS)) {
+    return false;
+  }
+  if (sectionLines.length === 0) {
+    return false;
+  }
+  const prevText = sectionLines[sectionLines.length - 1]!.text.trim();
+  return endsSentenceOrCitation(prevText);
 }
 
 function buildReference(
@@ -125,7 +217,7 @@ export function parseRegexReferences(
   const sectionLines: PdfTextLine[] = [];
   for (let index = startIndex + 1; index < lines.length; index += 1) {
     const line = lines[index]!;
-    if (isHeading(line.text, END_MATTER_HEADINGS)) break;
+    if (isEndMatterCutoff(line.text, sectionLines)) break;
     if (/^\s*\d{1,4}\s*$/.test(line.text)) continue;
     if (line.text.trim()) sectionLines.push(line);
   }
@@ -134,21 +226,22 @@ export function parseRegexReferences(
     return { references: [], warnings: ['bibliography_section_empty'] };
   }
 
-  const numbered = sectionLines.some((line) =>
-    NUMBERED_REFERENCE.test(line.text),
-  );
+  const numbered = detectNumberedMode(sectionLines);
   const groups: Array<{ text: string; pageNumber: number }> = [];
 
   if (numbered) {
     for (const line of sectionLines) {
-      const match = NUMBERED_REFERENCE.exec(line.text);
+      const match = extractReferenceNumber(line.text);
       if (match) {
         groups.push({
-          text: match[3] ?? line.text,
+          text: match.body,
           pageNumber: line.pageNumber,
         });
       } else if (groups.length > 0) {
-        groups[groups.length - 1]!.text += ` ${line.text}`;
+        groups[groups.length - 1]!.text = joinWrappedLines(
+          groups[groups.length - 1]!.text,
+          line.text,
+        );
       }
     }
   } else {
@@ -163,16 +256,18 @@ export function parseRegexReferences(
       medianGap > 0 ? medianGap * 1.8 : Number.POSITIVE_INFINITY;
 
     for (const line of sectionLines) {
+      const currentGroup = groups[groups.length - 1];
+      const hasParagraphGap =
+        line.gapBefore > paragraphGap && line.gapBefore > 2;
       const startsNew =
-        groups.length === 0 ||
-        (line.pageNumber !== sectionLines[0]!.pageNumber &&
-          line.gapBefore === 0) ||
-        (line.gapBefore > paragraphGap && line.gapBefore > 2) ||
-        likelyAuthorYearStart(line.text);
+        !currentGroup ||
+        hasParagraphGap ||
+        (endsSentenceOrCitation(currentGroup.text) &&
+          likelyAuthorYearStart(line.text));
       if (startsNew) {
         groups.push({ text: line.text, pageNumber: line.pageNumber });
       } else {
-        groups[groups.length - 1]!.text += ` ${line.text}`;
+        currentGroup.text = joinWrappedLines(currentGroup.text, line.text);
       }
     }
   }
