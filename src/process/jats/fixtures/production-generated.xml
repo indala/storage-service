@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article dtd-version="1.3" article-type="research-article" xml:lang="en" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <front>
+    <journal-meta>
+      <journal-id journal-id-type="publisher-id">IJITEST</journal-id>
+      <journal-title-group><journal-title>International Journal of Innovative Trends in Engineering Science and Technology</journal-title></journal-title-group>
+      <issn pub-type="epub">3139-6887</issn>
+      <publisher><publisher-name>Felix Academic Publications</publisher-name></publisher>
+    </journal-meta>
+    <article-meta>
+      <article-id pub-id-type="publisher-id">IJITEST-2026-TEST</article-id>
+      <article-id pub-id-type="doi">10.68139/example.test</article-id>
+      <title-group><article-title>Production JATS Validation Fixture</article-title></title-group>
+      <contrib-group><contrib contrib-type="author" corresp="yes"><contrib-id contrib-id-type="orcid">https://orcid.org/0000-0002-1825-0097</contrib-id><string-name>A. Researcher</string-name><xref ref-type="aff" rid="aff-1"/></contrib></contrib-group>
+      <aff id="aff-1"><institution>Example University</institution></aff>
+      <author-notes><corresp id="cor1">Corresponding author: <email>author@example.org</email></corresp></author-notes>
+      <pub-date date-type="pub" publication-format="electronic"><day>1</day><month>12</month><year>2026</year></pub-date>
+      <volume>1</volume><issue>1</issue><fpage>1</fpage><lpage>5</lpage>
+      <permissions><copyright-year>2026</copyright-year><copyright-holder>Felix Academic Publications</copyright-holder><license license-type="open-access" xlink:href="https://creativecommons.org/licenses/by/4.0/"><license-p>Creative Commons Attribution 4.0 International (CC BY 4.0)</license-p></license></permissions>
+      <self-uri content-type="html" xlink:href="https://ijitest.org/article/ijitest-2026-test"/>
+      
+      <abstract><p>A synthetic abstract used to verify the production JATS generator.</p></abstract>
+      <kwd-group><kwd>JATS</kwd><kwd>XML</kwd></kwd-group>
+    </article-meta>
+  </front>
+  <body>
+    <sec id="sec-1"><title>Introduction</title><p>This is a schema validation fixture.</p></sec>
+    <sec sec-type="funding"><title>Funding</title><p>Supported by a synthetic test grant.</p></sec><sec sec-type="data-availability"><title>Data Availability</title><p>No external data were used.</p></sec>
+    <sec sec-type="figures-and-tables"><title>Figures and Tables</title><fig id="fig-2"><label>Figure 1</label><caption><p>A test figure</p></caption><alt-text>A test chart</alt-text><graphic xlink:href="uploads/figure.png"/></fig><table-wrap id="table-3"><label>Table 1</label><caption><p>A test table</p></caption><table><thead><tr><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td>A</td><td>1</td></tr></tbody></table></table-wrap><supplementary-material id="supp-4" xlink:href="uploads/supplementary.pdf"><label>Supplementary file</label><caption><p>Additional data</p></caption></supplementary-material></sec>
+  </body>
+  <back><ref-list><title>References</title><ref id="ref-1"><label>1</label><mixed-citation publication-type="journal">A. Researcher. Synthetic reference. 2024. <article-title>Synthetic reference</article-title><source>Example Journal</source><year>2024</year><volume>1</volume><issue>1</issue><fpage>1</fpage><lpage>5</lpage><pub-id pub-id-type="doi">10.1234/example</pub-id></mixed-citation></ref></ref-list></back>
+</article>

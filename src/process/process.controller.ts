@@ -3,6 +3,8 @@ import { ApiKeyGuard } from '../auth/api-key.guard';
 import { ProcessService } from './process.service';
 import { GrobidService } from './grobid/grobid.service';
 import { RegexReferenceService } from './grobid/regex-reference.service';
+import { JatsValidationService } from './jats/jats-validation.service';
+import { ValidateJatsQueryDto } from './jats/validate-jats-query.dto';
 import type { ExtractReferencesResult } from './grobid/types';
 import {
   BrandingMetadataDto,
@@ -22,6 +24,7 @@ export class ProcessController {
     private readonly processService: ProcessService,
     private readonly grobidService: GrobidService,
     private readonly regexReferenceService: RegexReferenceService,
+    private readonly jatsValidationService: JatsValidationService,
   ) {}
 
   /**
@@ -93,7 +96,9 @@ export class ProcessController {
   ): Promise<ExtractReferencesResult> {
     return await this.grobidService.extractReferencesFromStorage(
       query.inputPath,
+      query.expectedSha256,
       query.cachedPdfPath,
+      query.expectedCachedPdfSha256,
     );
   }
 
@@ -106,6 +111,17 @@ export class ProcessController {
     @Query() query: ExtractRegexReferencesQueryDto,
   ): Promise<ExtractReferencesResult> {
     return await this.regexReferenceService.extractReferencesFromStorage(
+      query.inputPath,
+      query.expectedSha256,
+    );
+  }
+
+  /**
+   * Validates the exact stored JATS artifact against the official NLM JATS 1.3 Publishing XSD.
+   */
+  @Post('validate-jats')
+  async validateJats(@Body() query: ValidateJatsQueryDto) {
+    return await this.jatsValidationService.validateStoredJats(
       query.inputPath,
       query.expectedSha256,
     );

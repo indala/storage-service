@@ -15,7 +15,9 @@ export interface StorageServiceConfiguration {
   ILOVEPDF_SECRET_KEY?: string;
   ILOVEPDF_TIMEOUT_MS: number;
   GROBID_URL?: string;
+  GROBID_ALLOWED_HOSTS?: string;
   GROBID_TIMEOUT_MS: number;
+  GROBID_MAX_RESPONSE_BYTES: number;
   EXTRACTION_MAX_FILE_BYTES: number;
 }
 
@@ -42,7 +44,8 @@ function positiveInteger(
 export function validateEnvironment(
   env: Record<string, unknown>,
 ): StorageServiceConfiguration {
-  const nodeEnv = String(env['NODE_ENV'] ?? 'development');
+  const nodeEnv =
+    typeof env['NODE_ENV'] === 'string' ? env['NODE_ENV'] : 'development';
   const storageServiceSecret = requiredString(
     typeof env['STORAGE_SERVICE_SECRET'] === 'string'
       ? env['STORAGE_SERVICE_SECRET']
@@ -65,6 +68,14 @@ export function validateEnvironment(
       : '';
   const grobidUrlRaw =
     typeof env['GROBID_URL'] === 'string' ? env['GROBID_URL'].trim() : '';
+  const grobidAllowedHosts =
+    typeof env['GROBID_ALLOWED_HOSTS'] === 'string'
+      ? env['GROBID_ALLOWED_HOSTS']
+          .split(',')
+          .map((host) => host.trim().toLowerCase())
+          .filter(Boolean)
+          .join(',')
+      : '';
   let grobidUrl: string | undefined;
   if (grobidUrlRaw) {
     let parsed: URL;
@@ -73,8 +84,15 @@ export function validateEnvironment(
     } catch {
       throw new Error('GROBID_URL must be a valid http or https URL.');
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('GROBID_URL must use http or https protocol.');
+    if (parsed.protocol !== 'https:') {
+      throw new Error('GROBID_URL must use HTTPS.');
+    }
+    if (
+      !grobidAllowedHosts.split(',').includes(parsed.hostname.toLowerCase())
+    ) {
+      throw new Error(
+        'GROBID_ALLOWED_HOSTS must explicitly allow the configured GROBID_URL hostname.',
+      );
     }
     grobidUrl = grobidUrlRaw.replace(/\/+$/, '');
   }
@@ -144,12 +162,20 @@ export function validateEnvironment(
       60_000,
     ),
     ...(grobidUrl ? { GROBID_URL: grobidUrl } : {}),
+    ...(grobidAllowedHosts ? { GROBID_ALLOWED_HOSTS: grobidAllowedHosts } : {}),
     GROBID_TIMEOUT_MS: positiveInteger(
       typeof env['GROBID_TIMEOUT_MS'] === 'string'
         ? env['GROBID_TIMEOUT_MS']
         : undefined,
       'GROBID_TIMEOUT_MS',
       90_000,
+    ),
+    GROBID_MAX_RESPONSE_BYTES: positiveInteger(
+      typeof env['GROBID_MAX_RESPONSE_BYTES'] === 'string'
+        ? env['GROBID_MAX_RESPONSE_BYTES']
+        : undefined,
+      'GROBID_MAX_RESPONSE_BYTES',
+      20 * 1024 * 1024,
     ),
     EXTRACTION_MAX_FILE_BYTES: positiveInteger(
       typeof env['EXTRACTION_MAX_FILE_BYTES'] === 'string'

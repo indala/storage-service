@@ -57,6 +57,25 @@ $ pnpm run test:e2e
 $ pnpm run test:cov
 ```
 
+## JATS 1.3 validation
+
+The `POST /process/validate-jats` endpoint validates an already-stored JATS artifact against the bundled official NLM/NISO JATS 1.3 Journal Publishing XSD distribution. The request supplies the storage-relative `inputPath` and the expected SHA-256 checksum; the service reads the stored bytes, enforces a 10 MiB limit, verifies the checksum, rejects DOCTYPE/entity declarations, and performs local XSD validation using xmllint-wasm/libxml2. The schema files are bundled into the production build. No article XML is sent to a public validator.
+
+## Private GROBID integration
+
+GROBID is optional and remains disabled when `GROBID_URL` is unset. Configure it only after provisioning a private endpoint:
+
+```dotenv
+GROBID_URL=https://grobid.internal
+GROBID_ALLOWED_HOSTS=grobid.internal
+GROBID_TIMEOUT_MS=90000
+GROBID_MAX_RESPONSE_BYTES=20971520
+```
+
+The endpoint must use HTTPS, and its exact hostname must appear in the comma-separated `GROBID_ALLOWED_HOSTS` allowlist. Redirects are rejected. Do not configure public GROBID demo endpoints or send unpublished manuscripts to them.
+
+Reference extraction requires an expected SHA-256 checksum. The service verifies the actual stored manuscript bytes before conversion or GROBID processing. A cached PDF is used only when its own expected SHA-256 is supplied and verified. TEI responses are size-bounded by `GROBID_MAX_RESPONSE_BYTES` (20 MiB by default).
+
 ## Deployment
 
 When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.

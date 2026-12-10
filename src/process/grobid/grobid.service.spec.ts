@@ -12,6 +12,7 @@ import {
   BadRequestException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { Readable } from 'stream';
 import { GrobidService } from './grobid.service';
@@ -62,6 +63,7 @@ describe('GrobidService', () => {
     convertedPdf?: Buffer;
     convertError?: Error;
     grobidUrl?: string;
+    maxTeiResponseBytes?: number;
   }) {
     const files = opts?.files ?? {};
     const mockStorageService = {
@@ -85,11 +87,16 @@ describe('GrobidService', () => {
       get: jest.fn((key: string) => {
         if (key === 'GROBID_URL') {
           return opts?.grobidUrl === undefined
-            ? 'http://127.0.0.1:8070'
+            ? 'https://grobid.internal'
             : opts.grobidUrl;
+        }
+        if (key === 'GROBID_ALLOWED_HOSTS') {
+          return 'grobid.internal';
         }
         if (key === 'GROBID_TIMEOUT_MS') return 5000;
         if (key === 'EXTRACTION_MAX_FILE_BYTES') return 10 * 1024 * 1024;
+        if (key === 'GROBID_MAX_RESPONSE_BYTES')
+          return opts?.maxTeiResponseBytes ?? 20 * 1024 * 1024;
         return undefined;
       }),
     };
@@ -103,6 +110,40 @@ describe('GrobidService', () => {
     return { service, mockProcessService, mockStorageService };
   }
 
+  function sha256(buffer: Buffer): string {
+    return createHash('sha256').update(buffer).digest('hex');
+  }
+
+  it('rejects GROBID URLs that are not HTTPS allowlisted hosts', () => {
+    expect(() =>
+      createService({ grobidUrl: 'https://untrusted.example' }),
+    ).toThrow(
+      'GROBID_URL must use HTTPS and its hostname must be explicitly listed in GROBID_ALLOWED_HOSTS.',
+    );
+    expect(() =>
+      createService({ grobidUrl: 'http://grobid.internal' }),
+    ).toThrow(
+      'GROBID_URL must use HTTPS and its hostname must be explicitly listed in GROBID_ALLOWED_HOSTS.',
+    );
+  });
+
+  it('rejects a source whose bytes do not match the expected SHA-256 snapshot', async () => {
+    const pdfBuf = await createTextPdfBuffer();
+    const { service } = createService({
+      files: { 'submissions/paper.pdf': pdfBuf },
+    });
+    const fetchSpy = jest.fn() as unknown as typeof fetch;
+    globalThis.fetch = fetchSpy;
+
+    await expect(
+      service.extractReferencesFromStorage(
+        'submissions/paper.pdf',
+        '0'.repeat(64),
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('extracts references from a text-based PDF', async () => {
     const pdfBuf = await createTextPdfBuffer();
     const { service, mockProcessService } = createService({
@@ -115,6 +156,7 @@ describe('GrobidService', () => {
 
     const result = await service.extractReferencesFromStorage(
       'submissions/paper.pdf',
+      sha256(pdfBuf),
     );
 
     expect(result.sourceFormat).toBe('pdf');
@@ -142,7 +184,9 @@ describe('GrobidService', () => {
 
     const result = await service.extractReferencesFromStorage(
       'submissions/paper.docx',
+      sha256(docxBuf),
       'submissions/paper.pdf',
+      sha256(pdfBuf),
     );
 
     expect(result.sourceFormat).toBe('docx');
@@ -164,6 +208,7 @@ describe('GrobidService', () => {
 
     const result = await service.extractReferencesFromStorage(
       'submissions/paper.docx',
+      sha256(docxBuf),
     );
 
     expect(result.sourceFormat).toBe('docx');
@@ -181,7 +226,10 @@ describe('GrobidService', () => {
     });
 
     await expect(
-      service.extractReferencesFromStorage('submissions/paper.docx'),
+      service.extractReferencesFromStorage(
+        'submissions/paper.docx',
+        sha256(docxBuf),
+      ),
     ).rejects.toThrow(BadRequestException);
   });
 
@@ -196,6 +244,7 @@ describe('GrobidService', () => {
 
     const result = await service.extractReferencesFromStorage(
       'submissions/scanned.pdf',
+      sha256(blankPdf),
     );
 
     expect(result.status).toBe('scanned_no_text');
@@ -216,7 +265,10 @@ describe('GrobidService', () => {
     });
 
     await expect(
-      service.extractReferencesFromStorage('submissions/paper.pdf'),
+      service.extractReferencesFromStorage(
+        'submissions/paper.pdf',
+        sha256(pdfBuf),
+      ),
     ).rejects.toThrow(ServiceUnavailableException);
 
     globalThis.fetch = jest.fn(() =>
@@ -224,8 +276,29 @@ describe('GrobidService', () => {
     );
 
     await expect(
-      service.extractReferencesFromStorage('submissions/paper.pdf'),
+      service.extractReferencesFromStorage(
+        'submissions/paper.pdf',
+        sha256(pdfBuf),
+      ),
     ).rejects.toThrow(ServiceUnavailableException);
+  });
+
+  it('rejects oversized GROBID TEI responses', async () => {
+    const pdfBuf = await createTextPdfBuffer();
+    const { service } = createService({
+      files: { 'submissions/paper.pdf': pdfBuf },
+      maxTeiResponseBytes: 32,
+    });
+    globalThis.fetch = jest.fn(() =>
+      Promise.resolve(new Response('x'.repeat(64), { status: 200 })),
+    );
+
+    await expect(
+      service.extractReferencesFromStorage(
+        'submissions/paper.pdf',
+        sha256(pdfBuf),
+      ),
+    ).rejects.toThrow(BadGatewayException);
   });
 
   it('throws BadGatewayException when GROBID returns invalid TEI XML', async () => {
@@ -241,7 +314,10 @@ describe('GrobidService', () => {
     );
 
     await expect(
-      service.extractReferencesFromStorage('submissions/paper.pdf'),
+      service.extractReferencesFromStorage(
+        'submissions/paper.pdf',
+        sha256(pdfBuf),
+      ),
     ).rejects.toThrow(BadGatewayException);
   });
 });
