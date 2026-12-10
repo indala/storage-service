@@ -69,7 +69,7 @@ export class StorageService {
       await pipeline(fileStream, writeStream);
       return relativePath;
     } catch (error) {
-      console.error(`Failed to write file to ${targetPath}:`, error);
+      console.error('Failed to write file to %s:', targetPath, error);
       throw new BadRequestException('Failed to upload file to storage.');
     }
   }
@@ -97,13 +97,13 @@ export class StorageService {
     try {
       await fs.access(targetPath);
       await fs.unlink(targetPath);
-      console.log(`Deleted file: ${targetPath}`);
+      console.log('Deleted file: %s', targetPath);
     } catch (error: unknown) {
       if (isNodeError(error) && error.code === 'ENOENT') {
         return;
       }
 
-      console.error(`Failed to delete file from storage: ${targetPath}`, error);
+      console.error('Failed to delete file from storage: %s', targetPath, error);
       throw new InternalServerErrorException(
         'Failed to delete file from storage.',
       );
