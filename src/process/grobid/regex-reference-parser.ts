@@ -28,8 +28,17 @@ const END_MATTER_HEADINGS = [
   /^\s*(?:\d+(?:\.\d+)*\s+)?data\s+availability\s*:?\s*$/i,
 ];
 
+const INLINE_END_MATTER_HEADINGS = [
+  /^\s*(?:\d+(?:\.\d+)*\s+)?funding\s+(?:declaration|statement|information|acknowledg(?:e)?ments?)\b/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?conflict(?:s)?\s+of\s+interest(?:s)?\s*(?:declaration|statement)?\s*[:.\-–—]/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?acknowledg(?:e)?ments?\s*[:.\-–—]\s+\S/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?author\s+contributions?\s*[:.\-–—]\s+\S/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?data\s+availability(?:\s+statement)?\s*[:.\-–—]\s+\S/i,
+  /^\s*(?:\d+(?:\.\d+)*\s+)?ethics\s+(?:statement|approval)\s*[:.\-–—]\s+\S/i,
+];
+
 const NUMBERED_REFERENCE =
-  /^\s*(?:\[\s*(\d{1,3})\s*\]|\(?([1-9]\d{0,2})\)?[.)])\s+(.+)$/;
+  /^\s*(?:\[\s*(\d{1,3})\s*\]\s*|\(?([1-9]\d{0,2})\)?[.)]\s+)(.+)$/;
 const YEAR_PATTERN = /\b(18\d{2}|19\d{2}|20\d{2}|2100)(?:[a-z])?\b/;
 const DOI_PATTERN =
   /\b(?:https?:\/\/(?:dx\.)?doi\.org\/|doi\s*:\s*)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)\b/i;
@@ -136,10 +145,13 @@ function isEndMatterCutoff(
   lineText: string,
   sectionLines: PdfTextLine[],
 ): boolean {
-  if (!isHeading(lineText, END_MATTER_HEADINGS)) {
+  if (sectionLines.length === 0) {
     return false;
   }
-  if (sectionLines.length === 0) {
+  if (isHeading(lineText, INLINE_END_MATTER_HEADINGS)) {
+    return true;
+  }
+  if (!isHeading(lineText, END_MATTER_HEADINGS)) {
     return false;
   }
   const prevText = sectionLines[sectionLines.length - 1]!.text.trim();
