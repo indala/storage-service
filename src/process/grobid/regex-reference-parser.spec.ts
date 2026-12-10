@@ -241,4 +241,36 @@ describe('parseRegexReferences', () => {
       'Excluded supplementary entry',
     );
   });
+
+  it('splits bracketed numbers without trailing whitespace and stops at inline Funding Declaration', () => {
+    const result = parseRegexReferences([
+      { pageNumber: 6, text: 'References', gapBefore: 0 },
+      {
+        pageNumber: 6,
+        text: '[1]K. K. Hyde, M. N. Novack (2019). Machine learning review. Review Journal, pp. 128-146, 2019',
+        gapBefore: 12,
+      },
+      {
+        pageNumber: 6,
+        text: '[2]K. S. Omar, P. Mondal (2019). Autism prediction approach. ECCE, pp. 1-6, 2019',
+        gapBefore: 12,
+      },
+      {
+        pageNumber: 6,
+        text: '[3]Alenizi AS, Al-Karawi KA. 2023. Internet of things adoption. Springer.',
+        gapBefore: 12,
+      },
+      {
+        pageNumber: 6,
+        text: 'Funding Declaration The authors declare that no funds, grants, or other support were received.',
+        gapBefore: 18,
+      },
+    ]);
+
+    expect(result.references).toHaveLength(3);
+    expect(result.references[0]?.rawText).toContain('K. K. Hyde');
+    expect(result.references[1]?.rawText).toContain('K. S. Omar');
+    expect(result.references[2]?.rawText).toContain('Alenizi AS');
+    expect(result.references[2]?.rawText).not.toContain('Funding Declaration');
+  });
 });

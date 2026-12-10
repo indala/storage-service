@@ -272,4 +272,54 @@ describe('RegexReferenceService', () => {
       'Ignored appendix',
     );
   });
+
+  it('deduplicates overlapping 0.1pt-shifted text items and strips repeated running headers/footers', async () => {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+
+    const p1 = pdf.addPage([595, 842]);
+    p1.drawText('Journal Header Text', { x: 50, y: 800, size: 9, font });
+    p1.drawText('Introduction body text.', { x: 50, y: 700, size: 10, font });
+    p1.drawText('119', { x: 540, y: 28, size: 9, font });
+
+    const p2 = pdf.addPage([595, 842]);
+    p2.drawText('Journal Header Text', { x: 50, y: 800, size: 9, font });
+    p2.drawText('References', { x: 50, y: 740, size: 12, font });
+
+    // Duplicate 0.1pt-shifted text items for reference [1]
+    const ref1 = '[1] Thabtah F. 2019. Machine learning in autism.';
+    p2.drawText(ref1, { x: 50, y: 710, size: 10, font });
+    p2.drawText(ref1, { x: 50.1, y: 710, size: 10, font });
+
+    p2.drawText('[2] Akter T. 2021. Early autism detection.', {
+      x: 50,
+      y: 685,
+      size: 10,
+      font,
+    });
+    p2.drawText('120', { x: 540, y: 28, size: 9, font });
+
+    const pdfBuffer = Buffer.from(await pdf.save());
+    const storage = {
+      getFileStream: () => Promise.resolve(Readable.from([pdfBuffer])),
+    } as unknown as StorageService;
+    const config = {
+      get: () => 5 * 1024 * 1024,
+    } as unknown as ConfigService;
+    const service = new RegexReferenceService(config, storage);
+    const hash = createHash('sha256').update(pdfBuffer).digest('hex');
+
+    const result = await service.extractReferencesFromStorage(
+      'submissions/duplicated-layer.pdf',
+      hash,
+    );
+
+    expect(result.references).toHaveLength(2);
+    expect(result.references[0]?.rawText).toBe(
+      'Thabtah F. 2019. Machine learning in autism.',
+    );
+    expect(result.references[1]?.rawText).toBe(
+      'Akter T. 2021. Early autism detection.',
+    );
+  });
 });

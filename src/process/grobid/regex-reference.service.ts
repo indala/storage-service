@@ -29,6 +29,11 @@ interface BaselineRow {
   items: LayoutTextItem[];
 }
 
+interface ExtractedPageLine extends PdfTextLine {
+  y: number;
+  pageHeight: number;
+}
+
 @Injectable()
 export class RegexReferenceService {
   private readonly maxFileBytes: number;
@@ -61,6 +66,82 @@ export class RegexReferenceService {
       chunks.push(buffer);
     }
     return Buffer.concat(chunks);
+  }
+
+  private deduplicateOverlappingItems(
+    items: LayoutTextItem[],
+  ): LayoutTextItem[] {
+    const result: LayoutTextItem[] = [];
+
+    for (const item of items) {
+      const normalizedText = item.text.trim();
+      const yTolerance = Math.max(2, item.fontSize * 0.25);
+      const xTolerance = Math.max(2, item.fontSize * 0.25);
+
+      const isDuplicate = result.some((existing) => {
+        if (existing.text.trim() !== normalizedText) return false;
+        if (Math.abs(existing.y - item.y) > yTolerance) return false;
+        if (Math.abs(existing.x - item.x) <= xTolerance) return true;
+
+        const minWidth = Math.min(existing.width, item.width);
+        if (minWidth <= 0) return false;
+        const overlap =
+          Math.min(existing.xEnd, item.xEnd) - Math.max(existing.x, item.x);
+        return overlap / minWidth >= 0.75;
+      });
+
+      if (!isDuplicate) {
+        result.push(item);
+      }
+    }
+
+    return result;
+  }
+
+  private filterRunningHeadersAndFooters(
+    lines: ExtractedPageLine[],
+    pageCount: number,
+  ): PdfTextLine[] {
+    if (pageCount < 2) {
+      return lines.map(({ pageNumber, text, gapBefore }) => ({
+        pageNumber,
+        text,
+        gapBefore,
+      }));
+    }
+
+    const marginLinePages = new Map<string, Set<number>>();
+    const normalizeMarginKey = (text: string): string =>
+      text.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
+
+    const isMarginLine = (line: ExtractedPageLine): boolean => {
+      if (line.pageHeight < 200) return false;
+      const topBand = line.pageHeight * 0.12;
+      const bottomBand = line.pageHeight * 0.12;
+      return line.y >= line.pageHeight - topBand || line.y <= bottomBand;
+    };
+
+    for (const line of lines) {
+      if (!isMarginLine(line)) continue;
+      const key = normalizeMarginKey(line.text);
+      if (!key) continue;
+      const pages = marginLinePages.get(key) ?? new Set<number>();
+      pages.add(line.pageNumber);
+      marginLinePages.set(key, pages);
+    }
+
+    return lines
+      .filter((line) => {
+        if (!isMarginLine(line)) return true;
+        const key = normalizeMarginKey(line.text);
+        const pages = marginLinePages.get(key);
+        return !(pages && pages.size >= 2);
+      })
+      .map(({ pageNumber, text, gapBefore }) => ({
+        pageNumber,
+        text,
+        gapBefore,
+      }));
   }
 
   private computeMedian(values: number[], fallback: number): number {
@@ -245,8 +326,9 @@ export class RegexReferenceService {
   private buildLinesFromRows(
     rows: BaselineRow[],
     pageNumber: number,
-  ): PdfTextLine[] {
-    const lines: PdfTextLine[] = [];
+    pageHeight: number,
+  ): ExtractedPageLine[] {
+    const lines: ExtractedPageLine[] = [];
     let previousY: number | null = null;
 
     for (const row of rows) {
@@ -279,6 +361,8 @@ export class RegexReferenceService {
         pageNumber,
         text: normalized,
         gapBefore,
+        y: row.y,
+        pageHeight,
       });
       previousY = row.y;
     }
@@ -289,13 +373,14 @@ export class RegexReferenceService {
   private extractRegionLines(
     rows: BaselineRow[],
     pageNumber: number,
+    pageHeight: number,
     minGutterWidth: number,
-  ): PdfTextLine[] {
+  ): ExtractedPageLine[] {
     if (rows.length === 0) return [];
 
     const split = this.findBestColumnSplit(rows, minGutterWidth);
     if (!split) {
-      return this.buildLinesFromRows(rows, pageNumber);
+      return this.buildLinesFromRows(rows, pageNumber, pageHeight);
     }
 
     if (split.crossingRowIndexes.size === 0) {
@@ -313,28 +398,52 @@ export class RegexReferenceService {
       const leftRows = this.groupItemsIntoRows(leftItems);
       const rightRows = this.groupItemsIntoRows(rightItems);
       return [
-        ...this.extractRegionLines(leftRows, pageNumber, minGutterWidth),
-        ...this.extractRegionLines(rightRows, pageNumber, minGutterWidth),
+        ...this.extractRegionLines(
+          leftRows,
+          pageNumber,
+          pageHeight,
+          minGutterWidth,
+        ),
+        ...this.extractRegionLines(
+          rightRows,
+          pageNumber,
+          pageHeight,
+          minGutterWidth,
+        ),
       ];
     }
 
-    const lines: PdfTextLine[] = [];
+    const lines: ExtractedPageLine[] = [];
     let band: BaselineRow[] = [];
     for (let i = 0; i < rows.length; i += 1) {
       if (split.crossingRowIndexes.has(i)) {
         if (band.length > 0) {
           lines.push(
-            ...this.extractRegionLines(band, pageNumber, minGutterWidth),
+            ...this.extractRegionLines(
+              band,
+              pageNumber,
+              pageHeight,
+              minGutterWidth,
+            ),
           );
           band = [];
         }
-        lines.push(...this.buildLinesFromRows([rows[i]!], pageNumber));
+        lines.push(
+          ...this.buildLinesFromRows([rows[i]!], pageNumber, pageHeight),
+        );
       } else {
         band.push(rows[i]!);
       }
     }
     if (band.length > 0) {
-      lines.push(...this.extractRegionLines(band, pageNumber, minGutterWidth));
+      lines.push(
+        ...this.extractRegionLines(
+          band,
+          pageNumber,
+          pageHeight,
+          minGutterWidth,
+        ),
+      );
     }
     return lines;
   }
@@ -342,8 +451,9 @@ export class RegexReferenceService {
   private async extractPageLines(
     document: Awaited<ReturnType<typeof getDocument>['promise']>,
     pageNumber: number,
-  ): Promise<PdfTextLine[]> {
+  ): Promise<ExtractedPageLine[]> {
     const page = await document.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     const items = content.items.filter(
       (item): item is PositionedTextItem =>
@@ -376,16 +486,22 @@ export class RegexReferenceService {
       };
     });
 
-    if (positioned.length === 0) return [];
+    const deduped = this.deduplicateOverlappingItems(positioned);
+    if (deduped.length === 0) return [];
 
-    const rows = this.groupItemsIntoRows(positioned);
+    const rows = this.groupItemsIntoRows(deduped);
     const medianFontSize = this.computeMedian(
-      positioned.map((item) => item.fontSize),
+      deduped.map((item) => item.fontSize),
       10,
     );
     const minGutterWidth = Math.max(12, medianFontSize * 1.4);
 
-    return this.extractRegionLines(rows, pageNumber, minGutterWidth);
+    return this.extractRegionLines(
+      rows,
+      pageNumber,
+      viewport.height,
+      minGutterWidth,
+    );
   }
 
   async extractReferencesFromStorage(
@@ -419,14 +535,18 @@ export class RegexReferenceService {
 
     const document = await loadingTask.promise;
     try {
-      const lines: PdfTextLine[] = [];
+      const rawLines: ExtractedPageLine[] = [];
       for (
         let pageNumber = 1;
         pageNumber <= document.numPages;
         pageNumber += 1
       ) {
-        lines.push(...(await this.extractPageLines(document, pageNumber)));
+        rawLines.push(...(await this.extractPageLines(document, pageNumber)));
       }
+      const lines = this.filterRunningHeadersAndFooters(
+        rawLines,
+        document.numPages,
+      );
 
       if (lines.length === 0) {
         return {
