@@ -17,6 +17,38 @@ describe('storage-service configuration', () => {
     expect(config.PORT).toBe(4000);
     expect(config.FRONTEND_URL).toBe('https://ijitest.org');
     expect(config.MULTIPART_FILE_SIZE).toBe(50 * 1024 * 1024);
+    expect(config.GROBID_MAX_RESPONSE_BYTES).toBe(20 * 1024 * 1024);
+  });
+
+  it('accepts only allowlisted private HTTPS GROBID endpoints', () => {
+    const config = validateEnvironment({
+      ...baseEnvironment,
+      GROBID_URL: 'https://grobid.internal/',
+      GROBID_ALLOWED_HOSTS: 'grobid.internal, archive.internal',
+    });
+
+    expect(config.GROBID_URL).toBe('https://grobid.internal');
+    expect(config.GROBID_ALLOWED_HOSTS).toBe(
+      'grobid.internal,archive.internal',
+    );
+  });
+
+  it('rejects HTTP or non-allowlisted GROBID endpoints', () => {
+    expect(() =>
+      validateEnvironment({
+        ...baseEnvironment,
+        GROBID_URL: 'http://grobid.internal',
+        GROBID_ALLOWED_HOSTS: 'grobid.internal',
+      }),
+    ).toThrow('GROBID_URL must use HTTPS');
+
+    expect(() =>
+      validateEnvironment({
+        ...baseEnvironment,
+        GROBID_URL: 'https://untrusted.internal',
+        GROBID_ALLOWED_HOSTS: 'grobid.internal',
+      }),
+    ).toThrow('GROBID_ALLOWED_HOSTS must explicitly allow');
   });
 
   it('requires the internal service secret', () => {

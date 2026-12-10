@@ -316,9 +316,15 @@ export class ProcessService {
       }
 
       // Format clean URLs and strings
-      const cleanWebsite = (metadata.website || 'www.ijitest.org')
-        .replace(/^https?:\/\//, '')
-        .replace(/\/+$/, '');
+      let cleanWebsite = metadata.website || 'www.ijitest.org';
+      if (cleanWebsite.startsWith('https://')) {
+        cleanWebsite = cleanWebsite.slice('https://'.length);
+      } else if (cleanWebsite.startsWith('http://')) {
+        cleanWebsite = cleanWebsite.slice('http://'.length);
+      }
+      while (cleanWebsite.endsWith('/')) {
+        cleanWebsite = cleanWebsite.slice(0, -1);
+      }
       const globalWebsiteUrl = metadata.website?.startsWith('http')
         ? metadata.website
         : `https://${cleanWebsite}`;
@@ -1007,7 +1013,9 @@ export class ProcessService {
           successfullyMerged++;
         } catch (mergeErr) {
           console.warn(
-            `[generateIssueBook] Could not merge ${article.paperId} from ${article.pdfPath}:`,
+            '[generateIssueBook] Could not merge %s from %s:',
+            article.paperId,
+            article.pdfPath,
             mergeErr,
           );
         }

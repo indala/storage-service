@@ -4,6 +4,7 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { Readable } from 'stream';
 import * as path from 'path';
@@ -21,18 +22,54 @@ export class GrobidService {
   private readonly grobidUrl: string | undefined;
   private readonly grobidTimeoutMs: number;
   private readonly maxFileBytes: number;
+  private readonly maxTeiResponseBytes: number;
 
   constructor(
     private readonly configService: ConfigService,
     private readonly storageService: StorageService,
     private readonly processService: ProcessService,
   ) {
-    this.grobidUrl = this.configService.get<string>('GROBID_URL');
+    const configuredUrl = this.configService.get<string>('GROBID_URL')?.trim();
+    const allowedHosts = new Set(
+      (this.configService.get<string>('GROBID_ALLOWED_HOSTS') ?? '')
+        .split(',')
+        .map((host) => host.trim().toLowerCase())
+        .filter(Boolean),
+    );
+
+    if (configuredUrl) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(configuredUrl);
+      } catch {
+        throw new Error('GROBID_URL must be a valid absolute URL.');
+      }
+      if (
+        parsedUrl.protocol !== 'https:' ||
+        parsedUrl.username ||
+        parsedUrl.password ||
+        parsedUrl.search ||
+        parsedUrl.hash ||
+        (parsedUrl.pathname !== '/' && parsedUrl.pathname !== '') ||
+        !allowedHosts.has(parsedUrl.hostname.toLowerCase())
+      ) {
+        throw new Error(
+          'GROBID_URL must use HTTPS and its hostname must be explicitly listed in GROBID_ALLOWED_HOSTS.',
+        );
+      }
+      this.grobidUrl = parsedUrl.origin;
+    } else {
+      this.grobidUrl = undefined;
+    }
+
     this.grobidTimeoutMs =
       this.configService.get<number>('GROBID_TIMEOUT_MS') ?? 90_000;
     this.maxFileBytes =
       this.configService.get<number>('EXTRACTION_MAX_FILE_BYTES') ??
       50 * 1024 * 1024;
+    this.maxTeiResponseBytes =
+      this.configService.get<number>('GROBID_MAX_RESPONSE_BYTES') ??
+      20 * 1024 * 1024;
   }
 
   private async readStreamWithLimit(
@@ -69,6 +106,7 @@ export class GrobidService {
     try {
       const response = await fetch(`${this.grobidUrl}/api/isalive`, {
         method: 'GET',
+        redirect: 'error',
         signal: AbortSignal.timeout(5_000),
       });
       return { configured: true, healthy: response.ok };
@@ -84,11 +122,19 @@ export class GrobidService {
    */
   async extractReferencesFromStorage(
     inputPath: string,
+    expectedSha256: string,
     cachedPdfPath?: string,
+    expectedCachedPdfSha256?: string,
   ): Promise<ExtractReferencesResult> {
     if (!this.grobidUrl) {
       throw new ServiceUnavailableException(
         'Reference extraction service is not configured.',
+      );
+    }
+
+    if (!/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+      throw new BadRequestException(
+        'expectedSha256 must be a 64-character SHA-256 digest.',
       );
     }
 
@@ -97,6 +143,14 @@ export class GrobidService {
       inputStream,
       this.maxFileBytes,
     );
+    const actualSourceSha256 = createHash('sha256')
+      .update(inputBuffer)
+      .digest('hex');
+    if (actualSourceSha256 !== expectedSha256.toLowerCase()) {
+      throw new BadRequestException(
+        'Stored manuscript checksum does not match the expected SHA-256 snapshot.',
+      );
+    }
     const sourceFormat = detectManuscriptFormat(inputBuffer, inputPath);
 
     let pdfBuffer: Buffer;
@@ -107,21 +161,36 @@ export class GrobidService {
     } else {
       let cachedLoaded = false;
       if (cachedPdfPath) {
-        try {
-          const cachedStream =
-            await this.storageService.getFileStream(cachedPdfPath);
-          const candidate = await this.readStreamWithLimit(
-            cachedStream,
-            this.maxFileBytes,
+        if (
+          !expectedCachedPdfSha256 ||
+          !/^[a-f0-9]{64}$/i.test(expectedCachedPdfSha256)
+        ) {
+          throw new BadRequestException(
+            'A valid expectedCachedPdfSha256 is required when cachedPdfPath is supplied.',
           );
-          if (detectManuscriptFormat(candidate, cachedPdfPath) === 'pdf') {
-            pdfBuffer = candidate;
-            usedCachedPdf = true;
-            cachedLoaded = true;
-          }
-        } catch {
-          // Fall back to DOCX-to-PDF conversion if cached PDF is unavailable/invalid
         }
+        const cachedStream =
+          await this.storageService.getFileStream(cachedPdfPath);
+        const candidate = await this.readStreamWithLimit(
+          cachedStream,
+          this.maxFileBytes,
+        );
+        const actualCachedPdfSha256 = createHash('sha256')
+          .update(candidate)
+          .digest('hex');
+        if (actualCachedPdfSha256 !== expectedCachedPdfSha256.toLowerCase()) {
+          throw new BadRequestException(
+            'Cached PDF checksum does not match the expected SHA-256 snapshot.',
+          );
+        }
+        if (detectManuscriptFormat(candidate, cachedPdfPath) !== 'pdf') {
+          throw new BadRequestException(
+            'cachedPdfPath does not contain a valid PDF.',
+          );
+        }
+        pdfBuffer = candidate;
+        usedCachedPdf = true;
+        cachedLoaded = true;
       }
 
       if (!cachedLoaded) {
@@ -203,6 +272,7 @@ export class GrobidService {
       response = await fetch(`${this.grobidUrl}/api/processReferences`, {
         method: 'POST',
         body: formData,
+        redirect: 'error',
         signal: AbortSignal.timeout(this.grobidTimeoutMs),
       });
     } catch (error) {
@@ -231,6 +301,37 @@ export class GrobidService {
       );
     }
 
-    return await response.text();
+    if (!response.body) {
+      throw new BadGatewayException('GROBID returned an empty response body.');
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > this.maxTeiResponseBytes) {
+          await reader.cancel();
+          throw new BadGatewayException(
+            `GROBID TEI response exceeds the configured limit (${this.maxTeiResponseBytes} bytes).`,
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(combined);
   }
 }

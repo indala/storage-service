@@ -31,7 +31,7 @@ export type ExtractionEngineStatus =
 
 export interface ExtractReferencesResult {
   status: ExtractionEngineStatus;
-  parserName: 'grobid';
+  parserName: 'grobid' | 'regex';
   parserVersion: string | null;
   sourceFormat: 'docx' | 'pdf';
   usedCachedPdf: boolean;
