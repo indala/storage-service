@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, HttpException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { StorageService } from '../storage/storage.service';
 import ILovePDFApi from '@ilovepdf/ilovepdf-nodejs';
@@ -6,6 +6,7 @@ import ILovePDFFile from '@ilovepdf/ilovepdf-nodejs/ILovePDFFile';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import {
   PDFDocument,
@@ -174,7 +175,7 @@ export class ProcessService {
     try {
       const tempDir = os.tmpdir();
       const safeName = path.basename(originalFilename || 'manuscript.docx');
-      tempInputPath = path.join(tempDir, `${Date.now()}-${safeName}`);
+      tempInputPath = path.join(tempDir, `${randomUUID()}-${safeName}`);
       await fs.writeFile(tempInputPath, docxBuffer);
 
       const runConversion = async (): Promise<Buffer> => {
@@ -726,6 +727,7 @@ export class ProcessService {
       const readablePdf = Readable.from(brandedBuffer);
       await this.storageService.uploadFile(outputPath, readablePdf);
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       console.error('PDF Branding Error in Backend:', error);
       throw new BadRequestException(
         `Failed to brand PDF: ${error instanceof Error ? error.message : String(error)}`,
@@ -1012,11 +1014,14 @@ export class ProcessService {
           }
           successfullyMerged++;
         } catch (mergeErr) {
-          console.warn(
+          console.error(
             '[generateIssueBook] Could not merge %s from %s:',
             article.paperId,
             article.pdfPath,
             mergeErr,
+          );
+          throw new BadRequestException(
+            `Failed to merge article PDF for ${article.paperId}: ${mergeErr instanceof Error ? mergeErr.message : String(mergeErr)}`,
           );
         }
       }
@@ -1034,6 +1039,7 @@ export class ProcessService {
         fileSize: finalPdfBytes.length,
       };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       console.error('Complete Issue Book Generation Error:', error);
       throw new BadRequestException(
         `Failed to generate complete issue book: ${error instanceof Error ? error.message : String(error)}`,

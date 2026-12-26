@@ -120,7 +120,7 @@ export class ProcessController {
    * Validates the exact stored JATS artifact against the official NLM JATS 1.3 Publishing XSD.
    */
   @Post('validate-jats')
-  async validateJats(@Body() query: ValidateJatsQueryDto) {
+  async validateJats(@Query() query: ValidateJatsQueryDto) {
     return await this.jatsValidationService.validateStoredJats(
       query.inputPath,
       query.expectedSha256,
