@@ -63,8 +63,10 @@ export class StorageController {
     @Query() query: StoragePathQueryDto,
     @Res({ passthrough: true }) res: fastify.FastifyReply,
   ): Promise<StreamableFile> {
-    const stream = await this.storageService.getFileStream(query.path);
-    const filename = path.basename(query.path);
+    const { stream, size } = await this.storageService.getFileStreamWithSize(
+      query.path,
+    );
+    const filename = path.basename(query.path).replace(/["\r\n]/g, '_');
     const ext = path.extname(query.path).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
     const disposition = ext === '.svg' ? 'attachment' : 'inline';
@@ -72,6 +74,8 @@ export class StorageController {
     res.headers({
       'Content-Type': contentType,
       'Content-Disposition': `${disposition}; filename="${filename}"`,
+      'Content-Length': String(size),
+      'X-Content-Type-Options': 'nosniff',
     });
 
     return new StreamableFile(stream);
