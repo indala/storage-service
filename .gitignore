@@ -46,6 +46,12 @@ yarn-error.log*
 .pnpm-debug.log*
 errors.txt
 
+# Agent task notes & compiled test outputs
+.task-summaries/
+test/*.js
+test/*.js.map
+test/*.d.ts
+
 # ==============================================================================
 # SENSITIVE RESEARCH DATA & MANUSCRIPT UPLOADS (ROOT STORAGE ONLY)
 # ==============================================================================
