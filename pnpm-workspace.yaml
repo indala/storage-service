@@ -4,6 +4,9 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - ws@8.23.2
+  - fastify@5.12.10
+  - glob@15.0.16
+  - minimatch@11.0.28
 
 overrides:
   'brace-expansion@1': 1.1.21
@@ -14,8 +17,9 @@ overrides:
   'fast-uri@3': 3.1.9
   'fast-uri@4': 4.2.3
   'follow-redirects': 1.16.2
-  'glob@10': 14.0.7
-  'glob@13': 14.0.7
+  'glob@10': 15.0.16
+  'glob@13': 15.0.16
+  'glob@14': 15.0.16
   'handlebars@4': 4.7.10
   'js-yaml@3': ^3.15.3
   'js-yaml@4': ^4.3.3
@@ -23,7 +27,7 @@ overrides:
   'qs@6': 6.16.1
   'terser@5': 5.51.3
   'ws@8': ^8.23.2
-  'fastify@5': 5.12.8
+  'fastify@5': 5.12.10
   '@fastify/middie': ^9.3.8
   '@fastify/busboy': ^3.2.7
   'flatted': ^3.5.0

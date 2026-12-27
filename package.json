@@ -36,7 +36,7 @@
     "class-validator": "^0.15.1",
     "fast-xml-parser": "^5.12.2",
     "fastify": "^5.12.10",
-    "glob": "^15.0.12",
+    "glob": "^15.0.16",
     "jsonwebtoken": "^9.0.3",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "6.5.438",
