@@ -10,7 +10,6 @@ import {
 import { Server, Socket } from 'socket.io';
 import { ConfigService } from '@nestjs/config';
 import { Logger, OnModuleDestroy } from '@nestjs/common';
-import { verify } from 'jsonwebtoken';
 import { getAllowedOrigins, isAllowedOrigin } from '../configuration';
 
 interface Player {
@@ -66,7 +65,11 @@ function isValidRoomId(roomId: unknown): roomId is string {
       const allowed = getAllowedOrigins(
         process.env['FRONTEND_URL'] ?? 'https://ijitest.org',
       );
-      if (isAllowedOrigin(origin, allowed)) {
+      if (
+        typeof origin === 'string' &&
+        origin.trim().length > 0 &&
+        isAllowedOrigin(origin, allowed)
+      ) {
         callback(null, true);
       } else {
         callback(new Error('Not allowed by CORS'), false);
@@ -107,37 +110,23 @@ export class BingoGateway
   }
 
   handleConnection(socket: Socket) {
-    let token =
-      socket.handshake.auth?.token || socket.handshake.headers?.authorization;
-    if (typeof token === 'string' && token.startsWith('Bearer ')) {
-      token = token.substring(7);
-    }
-
-    const secret = this.configService.get<string>('STORAGE_SERVICE_SECRET');
-    if (typeof token !== 'string' || !secret) {
+    const origin = socket.handshake.headers.origin;
+    const allowedOrigins = getAllowedOrigins(
+      this.configService.get<string>('FRONTEND_URL') ?? 'https://ijitest.org',
+    );
+    if (
+      typeof origin !== 'string' ||
+      origin.trim().length === 0 ||
+      !isAllowedOrigin(origin, allowedOrigins)
+    ) {
       this.logger.warn(
-        `Bingo connection rejected: missing authentication (${socket.id})`,
+        `Bingo connection rejected: disallowed or missing origin (${origin ?? 'none'}, ${socket.id})`,
       );
       socket.disconnect();
       return;
     }
 
-    try {
-      const decoded = verify(token, secret) as {
-        userId?: string;
-        role?: string;
-      };
-      if (!decoded.userId || !decoded.role) {
-        throw new Error('Token payload is missing userId or role');
-      }
-      socket.data = { userId: decoded.userId, role: decoded.role };
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Invalid token';
-      this.logger.warn(`Bingo connection rejected: ${message} (${socket.id})`);
-      socket.disconnect();
-      return;
-    }
-
+    socket.data = {};
     this.logger.log(`Client connected: ${socket.id} on /bingo`);
     // Send initial public rooms list
     socket.emit('availableRooms', this.getPublicRoomsList());
@@ -432,7 +421,7 @@ export class BingoGateway
 
     // Clean up socket association
     if (socket.data?.roomId === roomId) {
-      socket.data = { userId: socket.data?.userId, role: socket.data?.role };
+      socket.data = {};
     }
     socket.leave(`room-${roomId}`);
 
@@ -485,7 +474,7 @@ export class BingoGateway
 
     // Clean up socket association
     if (socket.data?.roomId === roomId && socket.data?.playerId === playerId) {
-      socket.data = { userId: socket.data?.userId, role: socket.data?.role };
+      socket.data = {};
     }
     socket.leave(`room-${roomId}`);
 
