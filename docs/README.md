@@ -33,11 +33,14 @@ storage-service/docs/
 │   ├── indexing-roadmap-and-checklist.md         # Google Scholar, OAI-PMH, SUSHI/COUNTER, JATS XML
 │   └── doaj-application-dossier.md               # Complete pre-filled application dossier for DOAJ
 │
-└── operations/                                   # Future-Proof Operational SOPs & Runbooks
-    ├── issue-publication-sop.md                  # Step-by-step SOP for publishing future journal issues
-    ├── crossref-disaster-recovery-and-queries.md # Bulk URL updates, checking logs, handling retractions
-    ├── environment-variables-reference.md        # Master .env reference for frontend & backend
-    └── ojs-3.5-vs-ijitest-comparison.md          # Architectural comparison: OJS 3.5.0-5 vs IJITEST
+├── operations/                                   # Future-Proof Operational SOPs & Runbooks
+│   ├── issue-publication-sop.md                  # Step-by-step SOP for publishing future journal issues
+│   ├── crossref-disaster-recovery-and-queries.md # Bulk URL updates, checking logs, handling retractions
+│   ├── environment-variables-reference.md        # Master .env reference for frontend & backend
+│   └── ojs-3.5-vs-ijitest-comparison.md          # Architectural comparison: OJS 3.5.0-5 vs IJITEST
+│
+└── packages/                                     # Installed npm Package API & Deprecation Reference
+    └── README.md                                 # Master 46-package inventory linking every <package>.md file
 ```
 
 ---
